@@ -70,6 +70,12 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
   // Per-field server validation errors from the last advance(). Cleared on the
   // next success so a recovered form does not show stale highlights.
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  // What the person had entered on a location step when it was submitted.
+  // Kept up here, above the busy switch: the surface unmounts for the loading
+  // screen, and a server `invalid_input` brings the same step back. Without
+  // this the descriptors, the fix and the photo would all be lost for one bad
+  // field. Cleared as soon as an advance succeeds.
+  const locationDraftRef = useRef<{ stepKey: string; draft: LocationDraft } | null>(null);
 
   // Resolve the active theme from the merged appearance: the developer's SDK-init
   // `appearance` over the operator's dashboard appearance (branding) over the
@@ -107,6 +113,7 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
     setBusy(true);
     try {
       const next = await clientRef.current.advance(inputs);
+      locationDraftRef.current = null;
       setView(next);
       setFieldErrors({});
     } catch (e) {
@@ -187,6 +194,7 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
         captureSession={captureSession}
         options={options}
         fieldErrors={fieldErrors}
+        locationDraftRef={locationDraftRef}
         clientRef={clientRef}
         advance={advance}
         fail={fail}
@@ -206,7 +214,7 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
 // the early returns). Pure presentation + the existing handler wiring; no
 // control-flow changes from the original FlowRunner.
 function RunnerBody({
-  view, busy, busyMessage, busySubtitle, captureSession, options, fieldErrors,
+  view, busy, busyMessage, busySubtitle, captureSession, options, fieldErrors, locationDraftRef,
   clientRef, advance, fail, setView, setBusy, setBusyMessage, setBusySubtitle, setCaptureSession, onResult,
 }: {
   view: FlowRunView | null;
@@ -216,6 +224,7 @@ function RunnerBody({
   captureSession: CaptureSessionData | null;
   options: RunFlowOptions;
   fieldErrors: Record<string, string>;
+  locationDraftRef: React.MutableRefObject<{ stepKey: string; draft: LocationDraft } | null>;
   clientRef: React.MutableRefObject<ReturnType<typeof createFlowsClient>>;
   advance: (inputs?: Record<string, unknown>) => Promise<void>;
   fail: (err: unknown) => void;
@@ -280,6 +289,8 @@ function RunnerBody({
   if (action.kind === 'capture' && action.capture === 'device') {
     return <LoadingScreen primary={primary} brand={brand} title="Checking your device" subtitle="This only takes a moment." />;
   }
+  // A draft belongs to the step it was entered on, and to no other.
+  const stepKey = view.flowRun.cursorStepId ?? '';
 
   return (
     <Frame brand={brand} onCancel={() => {
@@ -291,6 +302,9 @@ function RunnerBody({
         primary={primary}
         busy={busy}
         fieldErrors={fieldErrors}
+        stepKey={stepKey}
+        locationDraft={locationDraftRef.current?.stepKey === stepKey ? locationDraftRef.current.draft : undefined}
+        onLocationDraft={(draft) => { locationDraftRef.current = { stepKey, draft }; }}
         onCancel={() => void clientRef.current.cancel().then(setView).catch(fail)}
         onStartFace={async (toolId) => {
           setBusy(true);
@@ -354,6 +368,11 @@ interface SurfaceProps {
   primary: string;
   busy: boolean;
   fieldErrors: Record<string, string>;
+  /** The run's current step, so per-step state never leaks into the next one. */
+  stepKey: string;
+  /** What was entered on this location step before a rejected submit. */
+  locationDraft?: LocationDraft;
+  onLocationDraft: (draft: LocationDraft) => void;
   onStartFace: (toolId?: string) => void;
   onSubmitForm: (values: Record<string, string | number | boolean>) => void;
   onSubmitConsent: () => void;
@@ -375,7 +394,16 @@ function Surface(props: SurfaceProps) {
     return <FormSurface fields={action.fields} color={props.primary} busy={props.busy} serverErrors={props.fieldErrors} onSubmit={props.onSubmitForm} />;
   }
   if (action.kind === 'capture' && action.capture === 'location') {
-    return <LocationSurface action={action} color={props.primary} busy={props.busy} serverErrors={props.fieldErrors} onSubmit={props.onSubmitForm} />;
+    return <LocationSurface
+      key={props.stepKey}
+      action={action}
+      color={props.primary}
+      busy={props.busy}
+      serverErrors={props.fieldErrors}
+      draft={props.locationDraft}
+      onDraft={props.onLocationDraft}
+      onSubmit={props.onSubmitForm}
+    />;
   }
   if (action.kind === 'capture' && action.capture === 'id_number') {
     return <IdNumberSurface idTypes={action.idTypes ?? []} color={props.primary} busy={props.busy} onSubmit={props.onSubmitForm} />;
@@ -477,6 +505,16 @@ function validateFieldValue(field: FormField, raw: string | boolean): string | n
   return null;
 }
 
+/** What a location step holds when it is submitted: see LocationSurface. */
+export interface LocationDraft {
+  /** Descriptor values, as typed. */
+  values: Record<string, string | boolean>;
+  /** The best fix held, whether or not it was sent. */
+  fix: PositionFix | null;
+  /** The state the screen was in. */
+  state: LocationState;
+}
+
 /**
  * Location capture: one foreground reading (the "here now" burst).
  *
@@ -496,14 +534,22 @@ function validateFieldValue(field: FormField, raw: string | boolean): string | n
  * short. Before the person has chosen, and while sampling, only the buttons
  * move the step on.
  *
+ * The runner swaps this surface for the loading screen while it submits, so
+ * the surface hands over a `draft` of what was entered (`onDraft`) just
+ * before `onSubmit`. If the server rejects a field the same step comes back
+ * and the draft is restored: the descriptors, the fix and the state it was
+ * in, so one bad field never costs the person their location.
+ *
  * `env` is the browser seam (geolocation, secure context, permissions), for
  * tests.
  */
-export function LocationSurface({ action, color, busy, serverErrors, onSubmit, env }: {
+export function LocationSurface({ action, color, busy, serverErrors, onSubmit, draft, onDraft, env }: {
   action: Extract<PendingAction, { kind: 'capture'; capture: 'location' }>;
   color: string; busy: boolean;
   serverErrors: Record<string, string>;
   onSubmit: (values: Record<string, string | number | boolean>) => void;
+  draft?: LocationDraft;
+  onDraft?: (draft: LocationDraft) => void;
   env?: LocationEnv;
 }) {
   const envRef = useRef<LocationEnv | null>(null);
@@ -515,11 +561,18 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, e
       if (f.initial !== undefined) out[f.key] = typeof f.initial === 'boolean' ? f.initial : String(f.initial);
       else out[f.key] = f.type === 'checkbox' ? false : '';
     }
-    return out;
+    return draft ? { ...out, ...draft.values } : out;
   });
   const [clientErrors, setClientErrors] = useState<Record<string, string>>({});
-  const [state, setState] = useState<LocationState>(() => initialLocationState(envRef.current!));
-  const [fix, setFix] = useState<PositionFix | null>(null);
+  const [state, setState] = useState<LocationState>(() => {
+    const initial = initialLocationState(envRef.current!);
+    if (!draft) return initial;
+    // A fix that came back is held. A sample that was still running was
+    // stopped by the submit, so without a fix the person is asked afresh.
+    if (draft.fix) return 'ready';
+    return draft.state === 'acquiring' || draft.state === 'ready' ? initial : draft.state;
+  });
+  const [fix, setFix] = useState<PositionFix | null>(draft?.fix ?? null);
   const stateRef = useRef(state);
   stateRef.current = state;
   const samplerRef = useRef<{ cancel: () => void } | null>(null);
@@ -553,11 +606,15 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, e
     });
   }, []);
 
-  // On entry: focus the heading so the new step is announced, and read the
-  // permission the browser already holds (it never prompts). Only a denial
-  // changes anything: a permission already granted still waits for the tap.
+  // On entry: focus the heading so the new step is announced, or, when the
+  // step came back with a field the server rejected, that field. Then read
+  // the permission the browser already holds (it never prompts). Only a
+  // denial changes anything: a permission already granted still waits for
+  // the tap.
   useEffect(() => {
-    headingRef.current?.focus();
+    const rejected = formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]');
+    if (rejected) rejected.focus();
+    else headingRef.current?.focus();
     let cancelled = false;
     if (stateRef.current === 'explain') {
       void queryLocationPermission(envRef.current!).then((permission) => {
@@ -598,6 +655,8 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, e
     }
     samplerRef.current?.cancel();
     samplerRef.current = null;
+    // Left with the runner first: it unmounts this surface to show progress.
+    onDraft?.({ values, fix, state });
     // `fix` is the best reading so far, so continuing mid-sample still sends it.
     onSubmit(buildLocationInputs({ fix: withFix ? fix : null, descriptors, requestedRung: action.locationRung }));
   };

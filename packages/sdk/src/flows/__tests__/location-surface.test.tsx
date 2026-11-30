@@ -574,3 +574,102 @@ describe('location screen: from browser condition to what is submitted', () => {
     root = createRoot(host);
   });
 });
+
+describe('a field the server rejects does not cost the person their location', () => {
+  const STEP: LocationAction = {
+    ...ACTION,
+    descriptorFields: [
+      { key: 'street_name', type: 'text', label: 'Street', required: true },
+      { key: 'locality', type: 'text', label: 'Area', required: true },
+    ],
+  };
+  const runView = (pendingAction: PendingAction, cursorStepId = 's_loc'): FlowRunView => ({
+    flowRun: { id: 'fr_1', state: 'in_progress', outcome: null, cursorStepId, environment: 'production', pendingAction },
+    definitionSteps: [], stepRuns: [], branding: null,
+  });
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const rejected = () => json({ error: 'Invalid input', code: 'invalid_input', details: { errors: [{ field_key: 'locality', message: 'Unknown area' }] } }, 422);
+
+  /** Mount the whole runner on a location step, with a scripted server. */
+  async function run(advances: Array<() => Response>) {
+    const f = fakeEnv();
+    const posts: Array<Record<string, unknown>> = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      if (!init || init.method === 'GET') return json(runView(STEP));
+      posts.push(JSON.parse(init.body as string).inputs);
+      return advances[posts.length - 1]();
+    }));
+    Object.defineProperty(navigator, 'geolocation', { configurable: true, value: f.env.geolocation });
+    const onError = vi.fn();
+    await act(async () => { root.render(<FlowRunner options={{ flowRunId: 'fr_1', sdkToken: 't' }} onResult={noop} onError={onError} />); });
+    await act(async () => {});
+    return { f, posts, onError };
+  }
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete (navigator as { geolocation?: unknown }).geolocation;
+  });
+  const inputs = () => [...host.querySelectorAll('input')] as HTMLInputElement[];
+
+  it('brings back the descriptors and the fix, and puts focus on the rejected field', async () => {
+    const { f, posts, onError } = await run([rejected, () => json(runView({ kind: 'capture', capture: 'form', fields: ['next'] }, 's_next'))]);
+    await type(inputs()[0], 'Adeola Odeku Street');
+    await type(inputs()[1], 'Vctoria Island');
+    await click('Share my location');
+    await act(async () => { f.fix(6.4281, 3.4219, 24); f.fail(3); });
+    await click('Continue');
+    await act(async () => {});
+
+    // The same step is back, as the person left it.
+    expect(onError).not.toHaveBeenCalled();
+    expect(inputs().map((i) => i.value)).toEqual(['Adeola Odeku Street', 'Vctoria Island']);
+    expect(status().textContent).toContain('accurate to about 24 m');
+    expect(host.textContent).toContain('Unknown area');
+    expect(inputs()[1].getAttribute('aria-invalid')).toBe('true');
+    expect(document.activeElement).toBe(inputs()[1]);
+    expect(f.calls.watch).toBe(1); // nothing was read again
+
+    await type(inputs()[1], 'Victoria Island');
+    await click('Continue');
+    await act(async () => {});
+    const sent = { street_name: 'Adeola Odeku Street', latitude: 6.4281, longitude: 3.4219, accuracy_m: 24, attested: false, rung: 'at_the_door' };
+    expect(posts).toEqual([{ ...sent, locality: 'Vctoria Island' }, { ...sent, locality: 'Victoria Island' }]);
+    // The run moved on.
+    expect(host.querySelector('form')!.textContent).toContain('Next');
+  });
+
+  it('brings back a failure state too, and a choice to go without the fix stays a choice', async () => {
+    const { f, posts } = await run([rejected, rejected]);
+    await type(inputs()[0], 'Adeola Odeku Street');
+    await type(inputs()[1], 'x');
+    await click('Share my location');
+    await act(async () => { f.fail(1); });
+    await click('Continue without location');
+    await act(async () => {});
+    expect(status().textContent).toContain('turned off for this page');
+    expect(inputs()[0].value).toBe('Adeola Odeku Street');
+    expect(posts[0]).toEqual({ street_name: 'Adeola Odeku Street', locality: 'x', rung: 'spoken_description' });
+    // Try again still works on the restored screen.
+    await click('Try again');
+    await act(async () => { f.fix(6.4281, 3.4219, 24); f.fail(3); });
+    await click('Continue without location');
+    await act(async () => {});
+    expect(posts[1]).toEqual({ street_name: 'Adeola Odeku Street', locality: 'x', rung: 'spoken_description' });
+    // Left behind, not thrown away: the fix is still on offer.
+    expect(status().textContent).toContain('accurate to about 24 m');
+    expect(button('Continue')).toBeDefined();
+  });
+
+  it('starts clean once an advance has succeeded, even if a location step follows', async () => {
+    const { f } = await run([() => json(runView(STEP, 's_loc_2'))]);
+    await type(inputs()[0], 'Adeola Odeku Street');
+    await type(inputs()[1], 'Victoria Island');
+    await click('Share my location');
+    await act(async () => { f.fix(6.4281, 3.4219, 24); f.fail(3); });
+    await click('Continue');
+    await act(async () => {});
+    expect(inputs().map((i) => i.value)).toEqual(['', '']);
+    expect(status().textContent).toBe('');
+    expect(button('Share my location')).toBeDefined();
+  });
+});
