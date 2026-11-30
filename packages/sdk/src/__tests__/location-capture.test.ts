@@ -15,6 +15,7 @@ import {
   initialLocationState,
   isBetterFix,
   isUsableFix,
+  LOCATION_CAPABILITY,
   LOCATION_MAX_SAMPLE_MS,
   queryLocationPermission,
   sampleBestFix,
@@ -23,6 +24,7 @@ import {
   statusFor,
   type LocationState,
 } from '../flows/location';
+import { FLOW_RUNNER_CAPABILITIES } from '../flows/device-signals';
 import { mergeCopy } from '../flows/copy';
 
 const LAGOS = { lat: 6.4281, lng: 3.4219, accuracyM: 24 };
@@ -241,6 +243,13 @@ describe('geolocation options', () => {
   it('does not turn the accuracy target into a hard gate', () => {
     const o = geolocationOptions() as PositionOptions & { accuracyTarget?: number };
     expect(o.accuracyTarget).toBeUndefined();
+  });
+});
+
+describe('capability', () => {
+  it('declares location_v1 with the runner capabilities', () => {
+    expect(LOCATION_CAPABILITY).toBe('location_v1');
+    expect(FLOW_RUNNER_CAPABILITIES).toEqual(['device_signals_v1', 'location_v1']);
   });
 });
 
