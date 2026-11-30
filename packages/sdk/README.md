@@ -101,6 +101,37 @@ When the step asks for a photo of the building (`requireFrontagePhoto`), the scr
 
 Nothing is read in the background, and nothing is read at all unless the Flow has a location step. Wording is under `copy.location` (see White-labeling).
 
+**6. Address steps (Human at Address).** Three more capture kinds, each declared to the server only where this page can complete it, so a page that cannot is sent the server's fallback instead:
+
+| Kind | Capability | Declared | What the person does |
+| --- | --- | --- | --- |
+| `address` | `address_capture_v1` | Always | Types the address: the kind of place, the country, a searchable list for each region level of the country (State, then LGA in Nigeria), street, number, area, landmark and "How would someone find you?" (10 to 280 characters), and a shop's opening hours. Hints under a field point out things like a placeholder or keys pressed in a row; they never block. "Are you at this address now?" defaults to no; a yes hands over to the location step above. Map search is not offered yet. |
+| `check_in` | `check_in_v1` | Where the camera can open | Reads the location once, then takes a selfie through the usual face capture. |
+| `door` | `door_photo_v1` | Where the camera can open | Takes one to three photos of the front door or shop front with the in-page camera (no upload from the gallery). |
+
+Each one explains itself, and records the person's consent for its purpose, before the browser shows any permission prompt, and links to "What's collected and how to stop". A check-in or door photo made in a browser has no device attestation, so the person is told at the start that a person reviews it, and never told at the end that it passed.
+
+"Where the camera can open" means: the page is https, the browser has `navigator.mediaDevices.getUserMedia`, and the page's permissions policy allows the camera.
+
+**Embedding the runner in an iframe (the hosted capture page included).** A cross-origin frame gets neither the camera nor the location unless the embedding page delegates them:
+
+```html
+<iframe src="https://your-capture-page.example/..." allow="camera; geolocation"></iframe>
+```
+
+Without `camera`, the face capture cannot run, and the runner does not declare `check_in_v1` or `door_photo_v1`, so the server sends their fallback. Without `geolocation`, location steps continue without coordinates. Serve both pages over https.
+
+**7. A check-in from a prompt link.** When a check-in is due, the server sends your backend the `address.capture_prompt_due` webhook with a deep link (`usesense-address://prompt?n=...&a=check_in&w=...&code=...`). To let the person check in from a browser, put the same parameters on a page of yours and call:
+
+```typescript
+import { flows } from '@usesense/web-sdk';
+
+const result = await flows.checkIn({ displayName: 'Your bank' });
+// { result: 'counted' | 'not_at_place' | 'face_failed' | ..., unitDate, messageKey }
+```
+
+It reads the one-time `code` from the page's address and removes it from the address bar and the history at once, swaps it for a short-lived token that it keeps in memory only (never in the URL or browser storage, so a reload needs a fresh link), and runs the check-in. It rejects with `token_invalid` when the code was used, revoked or has expired. Pass `link` to give it the link yourself instead of the page's address.
+
 ## Keep your API key off the device
 
 For a single face capture, create the session on your server and hand the page a short-lived, single-use client token.

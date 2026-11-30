@@ -36,12 +36,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Form fields mark an invalid value with `aria-invalid`, point it at its
   message with `aria-describedby`, and announce the message.
 
+- **Address capture step** (`address` kind, capability `address_capture_v1`,
+  exported as `ADDRESS_CAPABILITY` and part of `FLOW_RUNNER_CAPABILITIES`).
+  Typed entry: kind of place, country, a searchable picker per region level
+  fed by the run's `address/profiles` and `address/regions` routes, the
+  typed fields with sanity hints that never block, a shop's opening hours,
+  and "Are you at this address now?" (default no), which hands over to the
+  location step. The confirm screen records the `address.claim` consent.
+  Map search is not built yet.
+- **Check-in step** (`check_in` kind, `check_in_v1`, exported as
+  `CHECK_IN_CAPABILITY`): a location burst, then the selfie through the
+  existing face capture, submitted as `{burst, session_id}`. The person is
+  told at the start that a browser check-in is reviewed by a person.
+- **Door photo step** (`door` kind, `door_photo_v1`, exported as
+  `DOOR_PHOTO_CAPABILITY`): one to three photos from the in-page camera,
+  960 px JPEG, each tied to a location burst.
+- `check_in_v1` and `door_photo_v1` are declared only where the camera can
+  open: https, `getUserMedia`, and a permissions policy that allows
+  `camera`. A cross-origin iframe needs `allow="camera; geolocation"`.
+- **`flows.checkIn(options)`**: a check-in opened from a prompt link. Reads
+  and removes the one-time exchange code from the page address, swaps it for
+  a token kept in memory only, and runs the check-in. New types
+  `CheckInLinkOptions` and `CheckInLinkResult`.
+- Each new step asks for consent on its own screen before any browser
+  prompt and links to "What's collected and how to stop".
+- `FlowCopy.address`, `FlowCopy.checkIn`, `FlowCopy.door` and
+  `FlowCopy.consent` for the new screens' wording.
+- `FlowsClient.initSession` takes an optional third argument, `purpose`
+  (`'check_in'`), sent as `purpose` on init-session.
+
 ### Changed
 
-- **The exported `PendingAction` union gains a member**, the `location`
-  capture. This is source-breaking for code that switches over
-  `PendingAction` exhaustively with a `never` check: add a case for
-  `capture: 'location'`. Nothing changes at runtime.
+- **The exported `PendingAction` union gains members**, the `location`,
+  `address`, `check_in` and `door` captures. This is source-breaking for
+  code that switches over `PendingAction` exhaustively with a `never` check:
+  add a case for each new `capture` value. Nothing changes at runtime.
+- `?caps=` and `client.capabilities` now also carry `address_capture_v1`,
+  and `check_in_v1` and `door_photo_v1` where the camera can open.
 
 ### Notes
 
