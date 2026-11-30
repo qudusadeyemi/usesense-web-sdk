@@ -17,6 +17,8 @@ import { FLOW_RUNNER_CAPABILITIES } from './device-signals';
 
 /** Capability string for the `check_in` kind. */
 export const CHECK_IN_CAPABILITY = 'check_in_v1';
+/** Capability string for the `door` kind, photos only (no AR scan on the web). */
+export const DOOR_PHOTO_CAPABILITY = 'door_photo_v1';
 
 /** The bits of the browser the camera kinds need (injectable for tests). */
 export interface CameraEnv {
@@ -63,6 +65,6 @@ export function cameraUsable(env: CameraEnv): boolean {
  */
 export function runnerCapabilities(env: CameraEnv = readCameraEnv()): string[] {
   return cameraUsable(env)
-    ? [...FLOW_RUNNER_CAPABILITIES, CHECK_IN_CAPABILITY]
+    ? [...FLOW_RUNNER_CAPABILITIES, CHECK_IN_CAPABILITY, DOOR_PHOTO_CAPABILITY]
     : [...FLOW_RUNNER_CAPABILITIES];
 }

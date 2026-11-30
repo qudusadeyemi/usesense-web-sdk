@@ -39,6 +39,8 @@ import { createAddressRunClient, type AddressRunClient } from './address-client'
 import type { AddressDraft } from './address';
 import { AddressSurface } from './AddressSurface';
 import { CheckInSurface } from './CheckInSurface';
+import { DoorSurface } from './DoorSurface';
+import { DOOR_DOCUMENT_TYPE } from './door';
 import { buildCheckInBody, type CheckInBurst } from './check-in';
 import {
   Centered, CopyCtx, FieldRow, PrimaryButton, SecondaryButton, Spinner, ThemeCtx, humanise, normaliseField, useCopy, useTheme, validateFieldValue,
@@ -335,6 +337,15 @@ function RunnerBody({
           if (r.status === 'failed' || !r.document_id) throw new FlowError('unknown', r.message ?? 'The photo was not stored');
           return r.document_id;
         }}
+        // A door photo: stored on its own, like the frontage photo, as each
+        // shutter is pressed. The step advances once with the stored ids.
+        onUploadDoor={async (data) => {
+          const r = await clientRef.current.uploadDocument({
+            data, mimeType: 'image/jpeg', side: 'single', documentType: DOOR_DOCUMENT_TYPE, captureMethod: 'camera',
+          });
+          if (r.status === 'failed' || !r.document_id) throw new FlowError('unknown', r.message ?? 'The photo was not stored');
+          return r.document_id;
+        }}
         onCancel={() => void clientRef.current.cancel().then(setView).catch(fail)}
         onStartFace={async (toolId, checkInBurst) => {
           setBusy(true);
@@ -413,6 +424,8 @@ interface SurfaceProps {
   addressApi: AddressRunClient;
   /** Store a location step's frontage photo (base64 JPEG); resolves to its document id. */
   onUploadFrontage: (base64: string, captureMethod: 'camera' | 'upload') => Promise<string>;
+  /** Store one door photo (base64 JPEG, from the live camera); resolves to its document id. */
+  onUploadDoor: (base64: string) => Promise<string>;
   /** Start a face capture; with a burst, it is a check-in's selfie. */
   onStartFace: (toolId?: string, checkInBurst?: CheckInBurst) => void;
   onSubmitForm: (values: Record<string, unknown>) => void;
@@ -468,6 +481,16 @@ function Surface(props: SurfaceProps) {
       busy={props.busy}
       api={props.addressApi}
       onStartFace={(burst) => props.onStartFace(action.toolId, burst)}
+    />;
+  }
+  if (action.kind === 'capture' && action.capture === 'door') {
+    return <DoorSurface
+      key={props.stepKey}
+      color={props.primary}
+      busy={props.busy}
+      api={props.addressApi}
+      onUpload={props.onUploadDoor}
+      onSubmit={props.onSubmitForm}
     />;
   }
   if (action.kind === 'capture' && action.capture === 'id_number') {

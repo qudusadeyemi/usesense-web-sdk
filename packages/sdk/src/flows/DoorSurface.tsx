@@ -1,0 +1,282 @@
+/**
+ * DoorSurface.tsx: the door photo on the web (spec 9.6, 9.7, SDK-43).
+ *
+ * Our explanation first (PR-3): what is taken and why; "Open the camera"
+ * records the `address.door_capture` consent and only then asks the browser
+ * for the camera. The live view frames the shot ("step back so the door and
+ * signboard fit") and shows the location accuracy (DR-16). There is no
+ * gallery: photos come only from the live camera (DR-15).
+ *
+ * Each press takes one photo: drawn at 960 px, JPEG 80 (DR-17), uploaded at
+ * once through the run's document route, and tied to a burst started at the
+ * shutter (DR-15). Up to three. "Use these photos" waits for uploads and
+ * bursts in flight, stops the camera, drops every local copy and advances
+ * with the stored ids. A camera that will not open never traps the person:
+ * they can try again or continue without photos, and the server decides.
+ */
+
+import { useEffect, useId, useRef, useState } from 'react';
+import {
+  DOOR_BURST_MS, DOOR_CONSENT_SCREEN, DOOR_MAX_PHOTOS, DOOR_MIN_PHOTOS, DOOR_TEXT_VERSION, blobToBase64, buildDoorInputs,
+  cameraErrorReason, captureDoorFrame, doorCameraConstraints, type DoorPhoto,
+} from './door';
+import { sampleCheckInBurst, type CheckInBurst } from './check-in';
+import { readLocationEnv, type LocationEnv } from './location';
+import type { AddressRunClient } from './address-client';
+import { grantConsent, WhatsCollected } from './consent';
+import { txt, type FlowCopy } from './copy';
+import { PrimaryButton, SecondaryButton, useCopy, useTheme } from './ui';
+
+/** The camera seam (navigator.mediaDevices in a browser). */
+export interface DoorMedia {
+  getUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream>;
+}
+
+interface Shot {
+  key: number;
+  url: string;
+  takenAt: string;
+  status: 'uploading' | 'done' | 'failed';
+  documentId?: string;
+  burst?: Promise<CheckInBurst | null>;
+}
+
+export function cameraErrorText(reason: string, d?: FlowCopy['door']): string {
+  if (reason === 'denied' || reason === 'blocked') {
+    return txt(d?.cameraBlocked, 'The camera is turned off for this page. Allow it in your browser settings and try again, or continue without photos.');
+  }
+  return txt(d?.cameraFailed, 'The camera could not be opened. Try again, or continue without photos.');
+}
+
+export function DoorSurface({ color, busy, api, onUpload, onSubmit, media, env, capture, toBase64 }: {
+  color: string; busy: boolean;
+  api: Pick<AddressRunClient, 'recordConsent' | 'collected'> | null;
+  /** Store one photo (base64 JPEG); resolves to its document id. */
+  onUpload: (base64: string) => Promise<string>;
+  onSubmit: (inputs: Record<string, unknown>) => void;
+  media?: DoorMedia | null;
+  env?: LocationEnv;
+  capture?: (video: HTMLVideoElement) => Promise<Blob>;
+  toBase64?: (blob: Blob) => Promise<string>;
+}) {
+  const t = useTheme();
+  const copy = useCopy();
+  const d = copy?.door;
+  const mediaRef = useRef<DoorMedia | null>(null);
+  if (mediaRef.current === null) {
+    mediaRef.current = media !== undefined ? media
+      : typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getUserMedia === 'function' ? navigator.mediaDevices : null;
+  }
+  const envRef = useRef<LocationEnv | null>(null);
+  if (!envRef.current) envRef.current = env ?? readLocationEnv();
+  const [phase, setPhase] = useState<'explain' | 'opening' | 'live' | 'error' | 'submitting'>('explain');
+  const [errorReason, setErrorReason] = useState<string>('');
+  const [shots, setShots] = useState<Shot[]>([]);
+  // The list as of the last change, read after an await (state lags a render).
+  const shotsRef = useRef<Shot[]>([]);
+  const updateShots = (fn: (prev: Shot[]) => Shot[]) => {
+    shotsRef.current = fn(shotsRef.current);
+    setShots(shotsRef.current);
+  };
+  const [accuracy, setAccuracy] = useState<number | null>(null);
+  const [status, setStatus] = useState('');
+  const streamRef = useRef<MediaStream | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const cancelsRef = useRef<(() => void)[]>([]);
+  const keyRef = useRef(0);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const shutterRef = useRef<HTMLButtonElement>(null);
+  const titleId = useId();
+  const framingId = useId();
+
+  const stopCamera = () => {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+  };
+  const dropLocalCopies = () => {
+    for (const s of shotsRef.current) { try { URL.revokeObjectURL(s.url); } catch { /* already gone */ } }
+  };
+
+  useEffect(() => {
+    headingRef.current?.focus();
+    return () => {
+      stopCamera();
+      cancelsRef.current.forEach((c) => c());
+      dropLocalCopies();
+    };
+  }, []);
+
+  // Attach the stream once the video element exists.
+  useEffect(() => {
+    if (phase !== 'live' || !videoRef.current || !streamRef.current) return;
+    const v = videoRef.current;
+    v.srcObject = streamRef.current;
+    try {
+      void v.play?.()?.catch?.(() => { /* autoplay refused: muted inline video normally plays; nothing to do */ });
+    } catch { /* an engine without play(): the srcObject still renders */ }
+    shutterRef.current?.focus();
+  }, [phase]);
+
+  const openCamera = async () => {
+    if (!mediaRef.current) { setErrorReason('unavailable'); setPhase('error'); return; }
+    setPhase('opening');
+    try {
+      streamRef.current = await mediaRef.current.getUserMedia(doorCameraConstraints());
+      setPhase('live');
+      setStatus('');
+      // The accuracy line: one reading window while the camera is open.
+      const s = sampleCheckInBurst(envRef.current?.geolocation ?? null, { trigger: 'door', maxWaitMs: DOOR_BURST_MS });
+      cancelsRef.current.push(s.cancel);
+      void s.promise.then((r) => {
+        const best = r.burst.readings.reduce<number | null>((m, x) => (x.accuracy_m === null ? m : m === null ? x.accuracy_m : Math.min(m, x.accuracy_m)), null);
+        setAccuracy(best);
+      });
+    } catch (e) {
+      setErrorReason(cameraErrorReason(e));
+      setPhase('error');
+    }
+  };
+
+  const start = async () => {
+    await grantConsent(api, 'address.door_capture', DOOR_TEXT_VERSION, DOOR_CONSENT_SCREEN);
+    await openCamera();
+  };
+
+  const shoot = async () => {
+    const video = videoRef.current;
+    if (!video || shotsRef.current.length >= DOOR_MAX_PHOTOS) return;
+    let blob: Blob;
+    try {
+      blob = await (capture ?? captureDoorFrame)(video);
+    } catch {
+      setStatus(txt(d?.cameraFailed, 'The camera could not be opened. Try again, or continue without photos.'));
+      return;
+    }
+    const key = ++keyRef.current;
+    const takenAt = new Date().toISOString();
+    // DR-15: a burst from the shutter, closed within 10 seconds.
+    const sampler = sampleCheckInBurst(envRef.current?.geolocation ?? null, { trigger: 'door', maxWaitMs: DOOR_BURST_MS });
+    cancelsRef.current.push(sampler.cancel);
+    const burst = sampler.promise.then((r) => r.burst, () => null);
+    void burst.then((b) => {
+      const acc = b?.readings.reduce<number | null>((m, x) => (x.accuracy_m === null ? m : m === null ? x.accuracy_m : Math.min(m, x.accuracy_m)), null);
+      if (acc != null) setAccuracy(acc);
+    });
+    const url = URL.createObjectURL(blob);
+    updateShots((prev) => [...prev, { key, url, takenAt, status: 'uploading', burst }]);
+    setStatus(txt(d?.uploading, 'Adding your photo…'));
+    let documentId: string | null = null;
+    try {
+      const b64 = await (toBase64 ?? blobToBase64)(blob);
+      documentId = (await onUpload(b64)) || null;
+    } catch {
+      documentId = null;
+    }
+    updateShots((prev) => prev.map((s) => (s.key === key ? { ...s, status: documentId ? 'done' : 'failed', documentId: documentId ?? undefined } : s)));
+    const count = shotsRef.current.findIndex((s) => s.key === key) + 1;
+    setStatus(documentId
+      ? txt(d?.photoCount, 'Photo {n} of up to {max} added.').replace('{n}', String(count)).replace('{max}', String(DOOR_MAX_PHOTOS))
+      : txt(d?.uploadFailed, 'That photo did not upload. Take it again.'));
+  };
+
+  const remove = (key: number) => {
+    const gone = shotsRef.current.find((s) => s.key === key);
+    if (gone) URL.revokeObjectURL(gone.url);
+    updateShots((prev) => prev.filter((s) => s.key !== key));
+    shutterRef.current?.focus();
+  };
+
+  const finish = async () => {
+    const done = shotsRef.current.filter((s) => s.status === 'done' && s.documentId);
+    if (done.length < DOOR_MIN_PHOTOS) return;
+    setPhase('submitting');
+    stopCamera();
+    const photos: DoorPhoto[] = [];
+    for (const s of done) photos.push({ documentId: s.documentId!, takenAt: s.takenAt, burst: (await s.burst) ?? null });
+    dropLocalCopies();
+    updateShots(() => []);
+    onSubmit(buildDoorInputs(photos));
+  };
+
+  const skip = () => {
+    stopCamera();
+    dropLocalCopies();
+    onSubmit(buildDoorInputs([], errorReason || 'unavailable'));
+  };
+
+  const uploading = shots.some((s) => s.status === 'uploading');
+  const ready = shots.filter((s) => s.status === 'done').length >= DOOR_MIN_PHOTOS && !uploading;
+  const held = busy || phase === 'submitting';
+
+  return (
+    <div aria-labelledby={titleId} style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', maxWidth: 420 }}>
+      <div>
+        <h1 id={titleId} ref={headingRef} tabIndex={-1} style={{ fontSize: 24, fontWeight: 700, margin: 0, color: t.fg, fontFamily: t.fontDisplay, outline: 'none' }}>
+          {txt(d?.title, 'Show us your front door')}
+        </h1>
+        <p style={{ color: t.muted, margin: '6px 0 0', fontFamily: t.fontBody, fontSize: 15 }}>
+          {txt(d?.subtitle, 'Take one to three photos of the front of your home or shop, from outside. Photos are taken here with your camera; you cannot upload one.')}
+        </p>
+      </div>
+
+      {phase === 'explain' && (
+        <>
+          {api && <WhatsCollected api={api} textVersion={DOOR_TEXT_VERSION} screenId={DOOR_CONSENT_SCREEN} />}
+          <PrimaryButton color={color} disabled={held} onClick={() => void start()}>{txt(d?.start, 'Open the camera')}</PrimaryButton>
+        </>
+      )}
+
+      {(phase === 'live' || phase === 'opening' || phase === 'submitting') && (
+        <>
+          <div style={{ position: 'relative', width: '100%', aspectRatio: '3 / 4', background: '#000', borderRadius: t.radius, overflow: 'hidden' }}>
+            <video ref={videoRef} autoPlay playsInline muted aria-label={txt(d?.title, 'Camera view')} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+            <p id={framingId} style={{ position: 'absolute', left: 8, right: 8, top: 8, margin: 0, padding: '6px 10px', borderRadius: 8, background: 'rgba(0,0,0,0.55)', color: '#fff', fontFamily: t.fontBody, fontSize: 14, textAlign: 'center' }}>
+              {txt(d?.framing, 'Step back so the door and any signboard or number fit in the frame.')}
+            </p>
+          </div>
+          <p style={{ margin: 0, color: t.muted, fontFamily: t.fontBody, fontSize: 13 }}>
+            {accuracy !== null
+              ? txt(d?.accuracy, 'Location accurate to about {accuracy} m').replace('{accuracy}', String(Math.round(accuracy)))
+              : txt(d?.noLocation, 'Location not read yet.')}
+          </p>
+          {shots.length > 0 && (
+            <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', gap: 8 }}>
+              {shots.map((s, i) => (
+                <li key={s.key} style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'center' }}>
+                  <img src={s.url} alt={txt(d?.photoAlt, 'Photo {n}').replace('{n}', String(i + 1))} style={{ width: 72, height: 96, objectFit: 'cover', borderRadius: 8, border: `1px solid ${s.status === 'failed' ? t.destructive : t.border}` }} />
+                  <button type="button" disabled={held} onClick={() => remove(s.key)} aria-label={`${txt(d?.retake, 'Remove')} ${i + 1}`}
+                    style={{ background: 'none', border: 'none', color: t.fg, textDecoration: 'underline', cursor: 'pointer', fontFamily: t.fontBody, fontSize: 12 }}>
+                    {txt(d?.retake, 'Remove')}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {(() => {
+            const off = held || phase !== 'live' || shots.length >= DOOR_MAX_PHOTOS;
+            return (
+              <button ref={shutterRef} type="button" disabled={off} aria-describedby={framingId} onClick={() => void shoot()} style={{
+                background: t.buttonStyle === 'outline' ? 'transparent' : color, color: t.buttonStyle === 'outline' ? color : t.primaryFg,
+                border: t.buttonStyle === 'outline' ? `1.5px solid ${color}` : 'none', borderRadius: t.buttonRadius, padding: '14px 16px',
+                fontSize: 16, fontWeight: 600, fontFamily: t.fontBody, cursor: off ? 'default' : 'pointer', opacity: off ? 0.5 : 1, width: '100%',
+              }}>
+                {shots.length === 0 ? txt(d?.shutter, 'Take photo') : txt(d?.takeAnother, 'Take another photo')}
+              </button>
+            );
+          })()}
+          <SecondaryButton disabled={held || !ready} onClick={() => void finish()}>{txt(d?.usePhotos, 'Use these photos')}</SecondaryButton>
+        </>
+      )}
+
+      {phase === 'error' && (
+        <>
+          <p role="alert" style={{ margin: 0, color: t.warning, fontFamily: t.fontBody, fontSize: 14 }}>{cameraErrorText(errorReason, d)}</p>
+          <PrimaryButton color={color} disabled={held} onClick={() => void openCamera()}>{txt(copy?.buttons?.tryAgain, 'Try again')}</PrimaryButton>
+          <SecondaryButton disabled={held} onClick={skip}>{txt(d?.skip, 'Continue without photos')}</SecondaryButton>
+        </>
+      )}
+
+      <div role="status" aria-live="polite" style={{ color: t.muted, fontFamily: t.fontBody, fontSize: 13 }}>{status}</div>
+    </div>
+  );
+}
