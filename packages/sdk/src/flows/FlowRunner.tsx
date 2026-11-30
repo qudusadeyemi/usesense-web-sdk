@@ -16,12 +16,16 @@
 
 import { FacePrimerBody, PrimerFrame, FACE_PRIMER_COPY, type PrimerTokens } from '../components/FacePrimer';
 import { collectCaptureSourceEvidence, type CaptureSourceEvidence } from '../capture/capture-source';
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { VerificationCaptureEngine } from '../components/VerificationCaptureEngine';
 import type { CaptureSessionData } from '../types';
 import { createFlowsClient } from './client';
 import { collectDeviceBinding, deviceSignalsNeedsReload, waitForForeground } from './device-signals';
 import { collectWebIntegritySignals } from '../capture/web-integrity';
+import {
+  buildLocationInputs, canRetryLocation, initialLocationState, queryLocationPermission, readLocationEnv, sampleBestFix, statusFor,
+  type LocationEnv, type LocationState, type PositionFix,
+} from './location';
 import { FlowError, type CameraFacing, type CaptureHints, type FlowRunResult, type FlowRunView, type FormField, type IdTypeOption, type InfoAction, type InfoBulletIcon, type PendingAction, type RunFlowOptions } from './types';
 import { assessDocumentFrame, DEFAULT_DOCUMENT_THRESHOLDS, guidanceFor, isCaptureReady } from './capture-quality';
 import { isPdf, pdfFirstPageToJpegBase64 } from './pdf';
@@ -370,6 +374,9 @@ function Surface(props: SurfaceProps) {
   if (action.kind === 'capture' && action.capture === 'form') {
     return <FormSurface fields={action.fields} color={props.primary} busy={props.busy} serverErrors={props.fieldErrors} onSubmit={props.onSubmitForm} />;
   }
+  if (action.kind === 'capture' && action.capture === 'location') {
+    return <LocationSurface action={action} color={props.primary} busy={props.busy} serverErrors={props.fieldErrors} onSubmit={props.onSubmitForm} />;
+  }
   if (action.kind === 'capture' && action.capture === 'id_number') {
     return <IdNumberSurface idTypes={action.idTypes ?? []} color={props.primary} busy={props.busy} onSubmit={props.onSubmitForm} />;
   }
@@ -469,6 +476,254 @@ function validateFieldValue(field: FormField, raw: string | boolean): string | n
   }
   return null;
 }
+
+/**
+ * Location capture: one foreground reading (the "here now" burst).
+ *
+ * The governing rule is that this surface NEVER traps the person. A denied
+ * permission, a device that cannot get a fix, a browser with no geolocation,
+ * a page that is not secure: every one of those still submits and continues,
+ * without coordinates. So the continue button is never disabled by the
+ * location state.
+ *
+ * The browser's permission prompt is never the first thing the person sees.
+ * The screen opens on an explanation and asks only when they choose to share,
+ * unless the permission is already granted (then it starts at once) or
+ * already denied (then it says so and does not ask again).
+ *
+ * `env` is the browser seam (geolocation, secure context, permissions), for
+ * tests.
+ */
+export function LocationSurface({ action, color, busy, serverErrors, onSubmit, env }: {
+  action: Extract<PendingAction, { kind: 'capture'; capture: 'location' }>;
+  color: string; busy: boolean;
+  serverErrors: Record<string, string>;
+  onSubmit: (values: Record<string, string | number | boolean>) => void;
+  env?: LocationEnv;
+}) {
+  const envRef = useRef<LocationEnv | null>(null);
+  if (!envRef.current) envRef.current = env ?? readLocationEnv();
+  const normalised = useMemo(() => (action.descriptorFields ?? []).map(normaliseField), [action.descriptorFields]);
+  const [values, setValues] = useState<Record<string, string | boolean>>(() => {
+    const out: Record<string, string | boolean> = {};
+    for (const f of normalised) {
+      if (f.initial !== undefined) out[f.key] = typeof f.initial === 'boolean' ? f.initial : String(f.initial);
+      else out[f.key] = f.type === 'checkbox' ? false : '';
+    }
+    return out;
+  });
+  const [clientErrors, setClientErrors] = useState<Record<string, string>>({});
+  const [state, setState] = useState<LocationState>(() => initialLocationState(envRef.current!));
+  const [fix, setFix] = useState<PositionFix | null>(null);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const samplerRef = useRef<{ cancel: () => void } | null>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const statusRef = useRef<HTMLDivElement>(null);
+  // Set when the person pressed a button that is about to leave the screen
+  // (share, try again), so focus moves to the status line instead of being
+  // dropped. Never set by a background change: that would pull focus out of
+  // a field they are typing in.
+  const focusStatusRef = useRef(false);
+  const actionRef = useRef(action);
+  actionRef.current = action;
+
+  const acquire = useCallback((fromUser: boolean) => {
+    const geo = envRef.current?.geolocation;
+    if (!geo) return;
+    samplerRef.current?.cancel();
+    focusStatusRef.current = fromUser;
+    setFix(null);
+    setState('acquiring');
+    const { locationMaxWaitMs, locationAccuracyTargetM } = actionRef.current;
+    const sampler = sampleBestFix(geo, { maxWaitMs: locationMaxWaitMs, accuracyTargetM: locationAccuracyTargetM }, setFix);
+    samplerRef.current = sampler;
+    void sampler.promise.then((r) => {
+      if (samplerRef.current !== sampler) return;
+      setFix(r.fix);
+      setState(r.state);
+    });
+  }, []);
+
+  // On entry: focus the heading so the new step is announced, and read the
+  // permission the browser already holds (it never prompts).
+  useEffect(() => {
+    headingRef.current?.focus();
+    let cancelled = false;
+    if (stateRef.current === 'explain') {
+      void queryLocationPermission(envRef.current!).then((permission) => {
+        if (cancelled || stateRef.current !== 'explain') return;
+        if (permission === 'denied') setState('denied');
+        else if (permission === 'granted') acquire(false);
+      });
+    }
+    return () => { cancelled = true; samplerRef.current?.cancel(); samplerRef.current = null; };
+  }, [acquire]);
+
+  useEffect(() => {
+    if (!focusStatusRef.current || state === 'explain') return;
+    focusStatusRef.current = false;
+    statusRef.current?.focus();
+  }, [state]);
+
+  const submit = () => {
+    const next: Record<string, string> = {};
+    for (const f of normalised) {
+      const err = validateFieldValue(f, values[f.key] ?? '');
+      if (err) next[f.key] = err;
+    }
+    if (Object.keys(next).length > 0) { setClientErrors(next); return; }
+    const descriptors: Record<string, string | number | boolean> = {};
+    for (const f of normalised) {
+      const raw = values[f.key];
+      if (f.type === 'checkbox') descriptors[f.key] = raw === true || raw === 'true';
+      else if (f.type === 'number' && raw !== '' && raw !== undefined) descriptors[f.key] = Number(raw);
+      else descriptors[f.key] = raw as string;
+    }
+    samplerRef.current?.cancel();
+    samplerRef.current = null;
+    // `fix` is the best reading so far, so continuing mid-sample still sends it.
+    onSubmit(buildLocationInputs({ fix, descriptors, requestedRung: action.locationRung }));
+  };
+
+  return (
+    <LocationView
+      state={state}
+      accuracyM={fix?.accuracyM}
+      hasFix={fix !== null}
+      color={color}
+      busy={busy}
+      headingRef={headingRef}
+      statusRef={statusRef}
+      onShare={() => acquire(true)}
+      onRetry={() => acquire(true)}
+      onContinue={submit}
+    >
+      {normalised.map((f) => (
+        <FieldRow
+          key={f.key}
+          field={f}
+          value={values[f.key] ?? (f.type === 'checkbox' ? false : '')}
+          error={serverErrors[f.key] ?? clientErrors[f.key]}
+          color={color}
+          busy={busy}
+          onChange={(v) => {
+            setValues((p) => ({ ...p, [f.key]: v }));
+            setClientErrors((p) => p[f.key] ? { ...p, [f.key]: '' } : p);
+          }}
+        />
+      ))}
+    </LocationView>
+  );
+}
+
+/**
+ * The location screen for one state: pure presentation, so every state can be
+ * rendered and checked on its own. Colours and fonts come from the theme and
+ * every string from `copy.location` (white-label), never from literals.
+ * `children` are the descriptor fields, when the step asks for any.
+ */
+export function LocationView({ state, accuracyM, hasFix, color, busy, headingRef, statusRef, onShare, onRetry, onContinue, children }: {
+  state: LocationState;
+  accuracyM?: number;
+  hasFix: boolean;
+  color: string; busy: boolean;
+  headingRef?: React.Ref<HTMLHeadingElement>;
+  statusRef?: React.Ref<HTMLDivElement>;
+  onShare: () => void;
+  onRetry: () => void;
+  onContinue: () => void;
+  children?: React.ReactNode;
+}) {
+  const t = useTheme();
+  const copy = useCopy();
+  const titleId = useId();
+  const subtitleId = useId();
+  const status = statusFor(state, accuracyM, copy?.location);
+  const toneColor = status.tone === 'ok' ? t.success : status.tone === 'warn' ? t.warning : t.muted;
+  const skipLabel = txt(copy?.location?.skip, 'Continue without location');
+  const continueLabel = busy ? txt(copy?.buttons?.submitting, 'Submitting…') : hasFix ? txt(copy?.buttons?.continue, 'Continue') : skipLabel;
+
+  return (
+    <form
+      aria-labelledby={titleId}
+      aria-describedby={subtitleId}
+      noValidate
+      style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', maxWidth: 380 }}
+      onSubmit={(e) => { e.preventDefault(); onContinue(); }}
+    >
+      <div style={{ marginBottom: 2 }}>
+        <h1 id={titleId} ref={headingRef} tabIndex={-1} style={{ fontSize: 24, fontWeight: 700, margin: 0, color: t.fg, fontFamily: t.fontDisplay, letterSpacing: '-0.01em', outline: 'none' }}>
+          {txt(copy?.location?.title, 'Confirm where you are')}
+        </h1>
+        <p id={subtitleId} style={{ color: t.muted, margin: '6px 0 0', fontFamily: t.fontBody, fontSize: 15 }}>
+          {txt(copy?.location?.subtitle, 'We read your location once, now, to confirm you are at this address. Nothing is tracked after this step.')}
+        </p>
+      </div>
+
+      {/* Always in the tree, so a screen reader hears each change of state. */}
+      <div
+        ref={statusRef}
+        role="status"
+        aria-live="polite"
+        tabIndex={-1}
+        style={status.text ? {
+          display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px',
+          border: `1px solid ${t.border}`, borderRadius: t.radius, background: t.card,
+          color: t.fg, fontFamily: t.fontBody, fontSize: 14, outline: 'none',
+        } : { outline: 'none' }}
+      >
+        {status.text && (
+          <>
+            {state === 'acquiring' ? (
+              <span aria-hidden="true" className="usesense-flow-locating" style={{
+                flex: '0 0 16px', width: 16, height: 16, boxSizing: 'border-box', borderRadius: '50%',
+                border: `2px solid ${t.border}`, borderTopColor: color,
+              }}>
+                <style>{LOCATING_CSS}</style>
+              </span>
+            ) : (
+              <span aria-hidden="true" style={{ flex: '0 0 16px', textAlign: 'center', fontWeight: 700, color: toneColor }}>{state === 'ready' ? '✓' : '!'}</span>
+            )}
+            <span style={{ flex: 1 }}>{status.text}</span>
+          </>
+        )}
+      </div>
+
+      {canRetryLocation(state) && (
+        <button
+          type="button"
+          onClick={onRetry}
+          disabled={busy}
+          style={{
+            alignSelf: 'flex-start', background: 'none', border: 'none', padding: '6px 0', cursor: busy ? 'default' : 'pointer',
+            color, fontFamily: t.fontBody, fontSize: 14, fontWeight: 600, textDecoration: 'underline',
+          }}
+        >
+          {txt(copy?.location?.retry, txt(copy?.buttons?.tryAgain, 'Try again'))}
+        </button>
+      )}
+
+      {children}
+
+      {/* Never disabled by the location state: only an in-flight submit holds
+          these, so nobody is stuck on a permission or a slow fix. */}
+      {state === 'explain' ? (
+        <>
+          <PrimaryButton color={color} disabled={busy} onClick={onShare}>{txt(copy?.location?.allow, 'Share my location')}</PrimaryButton>
+          <SecondaryButton disabled={busy} onClick={onContinue}>{skipLabel}</SecondaryButton>
+        </>
+      ) : (
+        <PrimaryButton color={color} disabled={busy}>{continueLabel}</PrimaryButton>
+      )}
+    </form>
+  );
+}
+
+// The locating indicator turns; with reduced motion it stays a still ring.
+const LOCATING_CSS = '.usesense-flow-locating{animation:usesense-flow-locating 0.9s linear infinite}'
+  + '@keyframes usesense-flow-locating{to{transform:rotate(360deg)}}'
+  + '@media (prefers-reduced-motion: reduce){.usesense-flow-locating{animation:none}}';
 
 function FormSurface({ fields, color, busy, serverErrors, onSubmit }: {
   fields: (string | FormField)[]; color: string; busy: boolean;
