@@ -241,6 +241,26 @@ describe('door photo screen', () => {
     expect(purposeLabel('consent.door_capture')).not.toMatch(/blur/i);
   });
 
+  it('closes each photo\'s burst within 10 s of its shutter, and says so while it waits', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const s = setup();
+    // A location that never answers: the burst must still close at 10 s.
+    s.env = { geolocation: { watchPosition: () => 1, clearWatch: () => {} }, secureContext: true, permissions: { query: async () => ({ state: 'granted' }) } as unknown as Permissions };
+    await mount(s);
+    await click('Open the camera');
+    await flush();
+    await click('Take photo');
+    await flush();
+    await click('Use these photos');
+    await flush();
+    expect(s.onSubmit).not.toHaveBeenCalled();
+    expect(host.querySelector('[role="status"]:last-of-type')?.textContent).toMatch(/Finishing the location reading/);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_001); });
+    await flush();
+    expect(s.onSubmit).toHaveBeenCalledTimes(1);
+    expect(s.onSubmit.mock.calls[0][0].photos[0].burst.readings).toEqual([]);
+  });
+
   it('stops the camera when the step goes away', async () => {
     const s = setup();
     await mount(s);

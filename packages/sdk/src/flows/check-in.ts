@@ -116,7 +116,17 @@ export type BurstOutcome = { state: 'ready' | 'denied' | 'timeout' | 'unavailabl
  */
 export function sampleCheckInBurst(
   geolocation: Pick<Geolocation, 'watchPosition' | 'clearWatch'> | null,
-  opts: { burstId?: string; maxWaitMs?: number; now?: () => Date; trigger?: CheckInBurst['trigger'] } = {},
+  opts: {
+    burstId?: string; maxWaitMs?: number; now?: () => Date; trigger?: CheckInBurst['trigger'];
+    /**
+     * A hard end, counted from this call: the burst closes then with what it
+     * has, whether or not the browser has answered. The sampling window
+     * otherwise opens at the first reading, and a prompt left unanswered
+     * waits for the 45 s watchdog. A door photo's burst uses it so it closes
+     * within 10 s of the shutter (DR-15).
+     */
+    deadlineMs?: number;
+  } = {},
 ): { promise: Promise<BurstOutcome>; cancel: () => void } {
   const burst: CheckInBurst = { burst_id: opts.burstId ?? newBurstId(), trigger: opts.trigger ?? 'check_in', readings: [], attestation_tier: 'none' };
   const now = opts.now ?? (() => new Date());
@@ -128,9 +138,28 @@ export function sampleCheckInBurst(
     burst.readings.push(readingFrom(fix, now()));
     if (burst.readings.length > BURST_MAX_FIXES) burst.readings.shift();
   });
+  if (opts.deadlineMs === undefined) {
+    return {
+      promise: sampler.promise.then((r) => { burst.ended_at = now().toISOString(); return { state: r.state, burst }; }),
+      cancel: () => { if (!burst.ended_at) burst.ended_at = now().toISOString(); sampler.cancel(); },
+    };
+  }
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  const promise = new Promise<BurstOutcome>((resolve) => {
+    sampler.promise.then((r) => {
+      if (deadline !== undefined) clearTimeout(deadline);
+      if (!burst.ended_at) burst.ended_at = now().toISOString();
+      resolve({ state: r.state, burst });
+    });
+    deadline = setTimeout(() => {
+      sampler.cancel();
+      if (!burst.ended_at) burst.ended_at = now().toISOString();
+      resolve({ state: burst.readings.length > 0 ? 'ready' : 'timeout', burst });
+    }, opts.deadlineMs);
+  });
   return {
-    promise: sampler.promise.then((r) => { burst.ended_at = now().toISOString(); return { state: r.state, burst }; }),
-    cancel: () => { if (!burst.ended_at) burst.ended_at = now().toISOString(); sampler.cancel(); },
+    promise,
+    cancel: () => { if (deadline !== undefined) clearTimeout(deadline); if (!burst.ended_at) burst.ended_at = now().toISOString(); sampler.cancel(); },
   };
 }
 

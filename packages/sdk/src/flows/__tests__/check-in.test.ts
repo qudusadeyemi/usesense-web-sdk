@@ -24,6 +24,33 @@ function fakeGeo() {
 afterEach(() => { vi.useRealTimers(); });
 
 describe('sampleCheckInBurst', () => {
+  it('with a deadline, closes that long after the call, not after the first reading (DR-15)', async () => {
+    vi.useFakeTimers();
+    const g = fakeGeo();
+    let settled = false;
+    const s = sampleCheckInBurst(g.geo, { trigger: 'door', maxWaitMs: 10_000, deadlineMs: 10_000 });
+    void s.promise.then(() => { settled = true; });
+    await vi.advanceTimersByTimeAsync(3_000);
+    g.fix(6.6, 3.3, 20);
+    await vi.advanceTimersByTimeAsync(7_001);
+    expect(settled).toBe(true);
+    const r = await s.promise;
+    expect(r.state).toBe('ready');
+    expect(r.burst.readings).toHaveLength(1);
+    expect(g.geo.clearWatch).toHaveBeenCalled();
+  });
+
+  it('with a deadline, does not wait for a location prompt left unanswered', async () => {
+    vi.useFakeTimers();
+    const g = fakeGeo();
+    const s = sampleCheckInBurst(g.geo, { trigger: 'door', maxWaitMs: 10_000, deadlineMs: 10_000 });
+    let settled = false;
+    void s.promise.then(() => { settled = true; });
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(settled).toBe(true);
+    expect((await s.promise).burst.readings).toEqual([]);
+  });
+
   it('turns each improving fix into a reading, keeps the last 5, and never attests', async () => {
     vi.useFakeTimers();
     const g = fakeGeo();

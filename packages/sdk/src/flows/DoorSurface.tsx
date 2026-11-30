@@ -93,6 +93,8 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
   const videoRef = useRef<HTMLVideoElement>(null);
   const cancelsRef = useRef<(() => void)[]>([]);
   const keyRef = useRef(0);
+  // Photo bursts still reading (each closes within 10 s of its shutter).
+  const pendingBurstsRef = useRef(0);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const shutterRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
@@ -203,10 +205,12 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
     if (!mountedRef.current) return;
     const key = ++keyRef.current;
     const capturedAt = new Date().toISOString();
-    // DR-15: a burst from the shutter, closed within 10 seconds.
-    const sampler = sampleCheckInBurst(envRef.current?.geolocation ?? null, { trigger: 'door', maxWaitMs: DOOR_BURST_MS });
+    // DR-15: a burst from the shutter, closed within 10 seconds of it,
+    // counted from the shutter and not from the first reading.
+    const sampler = sampleCheckInBurst(envRef.current?.geolocation ?? null, { trigger: 'door', maxWaitMs: DOOR_BURST_MS, deadlineMs: DOOR_BURST_MS });
     cancelsRef.current.push(sampler.cancel);
-    const burst = sampler.promise.then((r) => r.burst, () => null);
+    pendingBurstsRef.current += 1;
+    const burst = sampler.promise.then((r) => r.burst, () => null).finally(() => { pendingBurstsRef.current -= 1; });
     void burst.then((b) => {
       if (!mountedRef.current) return;
       const acc = b?.readings.reduce<number | null>((m, x) => (x.accuracy_m === null ? m : m === null ? x.accuracy_m : Math.min(m, x.accuracy_m)), null);
@@ -243,6 +247,7 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
     if (done.length < minPhotos) return;
     setPhase('submitting');
     stopCamera();
+    if (pendingBurstsRef.current > 0) setStatus(txt(d?.finishingLocation, 'Finishing the location reading for your photos…'));
     const photos: DoorPhoto[] = [];
     for (const s of done) photos.push({ documentId: s.documentId!, capturedAt: s.capturedAt, burst: (await s.burst) ?? null });
     if (!mountedRef.current) return;
