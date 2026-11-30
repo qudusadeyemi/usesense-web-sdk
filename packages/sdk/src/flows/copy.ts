@@ -86,7 +86,7 @@ export interface FlowCopy {
     title?: string; subtitle?: string; reviewNotice?: string; start?: string;
     locating?: string; located?: string; noLocation?: string; continueToSelfie?: string;
     recorded?: string; recordedBody?: string; notAtPlace?: string; faceFailed?: string; outOfSlot?: string;
-    alreadyCounted?: string; windowEnded?: string; linkInvalid?: string; opening?: string;
+    alreadyCounted?: string; windowEnded?: string; linkInvalid?: string; notACheckIn?: string; opening?: string;
   };
 
   /**

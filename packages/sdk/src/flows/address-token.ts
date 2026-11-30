@@ -11,8 +11,10 @@
  *   1. reads the code (and the window or claim) from the link, and removes
  *      the code from the address bar and the session history at once, so it
  *      is not left in history, a bookmark or a shared screenshot;
- *   2. swaps it at `POST /v1/address/tokens/exchange` for an address token;
- *   3. uses that token as a Bearer for the check-in's own routes.
+ *   2. swaps it at `POST /v1/address/tokens/exchange` (`{code, binding}`,
+ *      the binding a random id for this page) for a token;
+ *   3. uses that token as a Bearer for the window's check-in routes
+ *      (haa-phase1-contract.md, "Out of a run").
  *
  * The token lives in memory for the page's life and nowhere else: never in a
  * URL, never in localStorage, sessionStorage, IndexedDB or a cookie. A reload
@@ -24,7 +26,7 @@ import { resolveClientContext } from '../client-context';
 import { apiOrigin } from '../utils/api-base';
 import { readError, type InitSessionResponse } from './client';
 import { FlowError } from './types';
-import type { CheckInBurst } from './check-in';
+import type { WireBurst } from './check-in';
 import type { ConsentBody } from './address-client';
 
 /** The parameters of a prompt link. */
@@ -80,12 +82,27 @@ export function scrubCodeFromLocation(win: Pick<Window, 'location' | 'history'> 
   } catch { /* a sandboxed frame may refuse; the code is single use anyway */ }
 }
 
-/** What the exchange returns. The token stays in memory. */
+/** What the exchange returns (contract). The token stays in memory. */
 export interface AddressToken {
   token: string;
+  /** `observation` (obs_..., window prompts) or `address` (adt_..., claim prompts). */
+  tokenType: 'observation' | 'address' | string;
   expiresAt: string | null;
   windowId: string | null;
   claimId: string | null;
+}
+
+/**
+ * A random web session id, the exchange's `binding` for a browser (contract:
+ * 8 to 128 safe characters). Made per page and held in memory, like the
+ * token: the same page repeating the exchange gets the same token back.
+ */
+export function newWebBinding(): string {
+  const c = (globalThis as { crypto?: { getRandomValues?: (a: Uint8Array) => Uint8Array } }).crypto;
+  const bytes = new Uint8Array(24);
+  if (c?.getRandomValues) c.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  return `web_${[...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
 }
 
 /** The answer to a check-in (16.3, RE-20). */
@@ -97,22 +114,22 @@ export interface CheckInAnswer {
 }
 
 export interface AddressTokenClient {
-  exchange(code: string): Promise<AddressToken>;
+  exchange(code: string, binding: string): Promise<AddressToken>;
   /** The face session for a check-in's selfie, under the address token. */
   initCheckInSession(token: AddressToken): Promise<InitSessionResponse>;
-  submitCheckIn(token: AddressToken, body: { burst: CheckInBurst; session_id: string | null }): Promise<CheckInAnswer>;
+  submitCheckIn(token: AddressToken, body: { burst: WireBurst; session_id: string | null }): Promise<CheckInAnswer>;
   /** Only with a window: the window's consent route (16.3). */
   recordConsent(token: AddressToken, body: ConsentBody): Promise<void>;
 }
 
 /**
- * Where a check-in goes: under its window (16.3) when there is one, under its
- * claim (16.9) otherwise.
+ * Where a check-in goes: under its window, with the observation token
+ * (contract). A prompt for a claim alone (an address token) has no check-in
+ * route in Phase 1.
  */
-export function checkInBase(token: Pick<AddressToken, 'windowId' | 'claimId'>): string {
+export function checkInBase(token: Pick<AddressToken, 'windowId'>): string {
   if (token.windowId) return `/v1/address/windows/${encodeURIComponent(token.windowId)}`;
-  if (token.claimId) return `/v1/address/claims/${encodeURIComponent(token.claimId)}`;
-  throw new FlowError('token_invalid', 'The link does not name a window or a claim');
+  throw new FlowError('token_invalid', 'The link does not name a check-in window');
 }
 
 export function createAddressTokenClient(opts: { apiBaseUrl?: string; fetcher?: typeof fetch }): AddressTokenClient {
@@ -140,11 +157,15 @@ export function createAddressTokenClient(opts: { apiBaseUrl?: string; fetcher?: 
     return (noContent || res.status === 204 ? undefined : await res.json()) as T;
   }
   return {
-    exchange: async (code) => {
-      const r = await send<{ token?: string; expires_at?: string; window_id?: string | null; claim_id?: string | null }>('/v1/address/tokens/exchange', { code });
+    exchange: async (code, binding) => {
+      const r = await send<{ token?: string; token_type?: string; expires_at?: string; window_id?: string | null; claim_id?: string | null }>(
+        '/v1/address/tokens/exchange', { code, binding },
+      );
       if (!r || typeof r.token !== 'string' || !r.token) throw new FlowError('token_invalid', 'The link could not be opened');
-      return { token: r.token, expiresAt: r.expires_at ?? null, windowId: r.window_id ?? null, claimId: r.claim_id ?? null };
+      return { token: r.token, tokenType: r.token_type ?? '', expiresAt: r.expires_at ?? null, windowId: r.window_id ?? null, claimId: r.claim_id ?? null };
     },
+    // `purpose` is what the route reads; the client context and capabilities
+    // are the extra fields the in-run init-session carries, ignored if unknown.
     initCheckInSession: (t) => send<InitSessionResponse>(`${checkInBase(t)}/check-ins/init-session`, {
       purpose: 'check_in', client_context: resolveClientContext(undefined), capabilities: SDK_CAPABILITIES,
     }, t.token),

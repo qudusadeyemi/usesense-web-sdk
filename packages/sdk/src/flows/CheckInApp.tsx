@@ -16,7 +16,7 @@ import { useEffect, useRef, useState } from 'react';
 import { PrimerFrame } from '../components/FacePrimer';
 import { VerificationCaptureEngine } from '../components/VerificationCaptureEngine';
 import type { CaptureSessionData } from '../types';
-import { createAddressTokenClient, parsePromptLink, scrubCodeFromLocation, type AddressToken, type AddressTokenClient } from './address-token';
+import { createAddressTokenClient, newWebBinding, parsePromptLink, scrubCodeFromLocation, type AddressToken, type AddressTokenClient } from './address-token';
 import { CheckInSurface } from './CheckInSurface';
 import { buildCheckInBody, checkInOutcomeCopy, type CheckInBurst } from './check-in';
 import { mergeCopy, txt, type FlowCopy } from './copy';
@@ -81,6 +81,8 @@ export function CheckInApp({ options, onResult, onError, client }: {
   // The address token: here, and only here, for the page's life.
   const tokenRef = useRef<AddressToken | null>(null);
   const startedRef = useRef(false);
+  // The exchange's binding for this page, in memory beside the token.
+  const bindingRef = useRef<string>(newWebBinding());
   const [phase, setPhase] = useState<Phase>({ kind: 'opening' });
 
   useEffect(() => {
@@ -94,9 +96,14 @@ export function CheckInApp({ options, onResult, onError, client }: {
       setPhase({ kind: 'failed', error: new FlowError('token_invalid', 'The link has no code', 'code_invalid') });
       return;
     }
-    clientRef.current.exchange(link.code).then(
+    clientRef.current.exchange(link.code, bindingRef.current).then(
       (t) => {
         tokenRef.current = { ...t, windowId: t.windowId ?? link.windowId, claimId: t.claimId ?? link.claimId };
+        // A check-in needs a window (contract); a claim-only prompt is not one.
+        if (!tokenRef.current.windowId) {
+          setPhase({ kind: 'failed', error: new FlowError('token_invalid', 'This link is not for a check-in', 'not_a_check_in') });
+          return;
+        }
         setPhase({ kind: 'check_in' });
       },
       (e) => setPhase({ kind: 'failed', error: e instanceof FlowError ? e : new FlowError('unknown', String(e)) }),
@@ -190,11 +197,13 @@ export function CheckInApp({ options, onResult, onError, client }: {
       </ResultFocus>
     );
   } else {
-    const invalid = phase.error.code === 'token_invalid' || phase.error.code === 'token_expired';
+    const notCheckIn = phase.error.serverCode === 'not_a_check_in';
+    const invalid = !notCheckIn && (phase.error.code === 'token_invalid' || phase.error.code === 'token_expired');
     body = (
       <ResultFocus
-        title={invalid ? txt(c?.linkInvalid, 'This link has expired or was already used') : txt(copy?.errors?.generic, 'Something went wrong')}
-        subtitle={invalid ? 'Open the latest message you were sent, or ask for a new link.' : phase.error.message}
+        title={notCheckIn ? txt(c?.notACheckIn, 'This link is not for a check-in')
+          : invalid ? txt(c?.linkInvalid, 'This link has expired or was already used') : txt(copy?.errors?.generic, 'Something went wrong')}
+        subtitle={notCheckIn ? 'Open it in the app it came from.' : invalid ? 'Open the latest message you were sent, or ask for a new link.' : phase.error.message}
       >
         <PrimaryButton color={theme.primary} onClick={() => onError(phase.error)}>{txt(copy?.buttons?.done, 'Done')}</PrimaryButton>
       </ResultFocus>

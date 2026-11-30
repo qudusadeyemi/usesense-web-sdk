@@ -5,14 +5,13 @@
  * through the existing face capture. The server decides everything (SDK-34):
  * the client uploads and shows the wording it is given.
  *
- * The burst is the server's `CheckInBurst` (modules/address/residency/
- * types.ts in usesense-watchtower):
+ * The burst is the contract's (haa-phase1-contract.md, "Shared: a burst"):
  *
- *   {burst_id, readings: [{lat, lng, accuracy_m, captured_at}], attestation_tier}
+ *   {burst_id, readings: [{lat, lng, accuracy_m, captured_at}]}
  *
  * Readings come from the location kind's own sampler (location.ts), so the
  * check-in reads a position exactly as the here-now step does. The web has no
- * attestation, so `attestation_tier` is always `none` (SDK-10), and it cannot
+ * attestation and never sends one (the server sets the tier), and it cannot
  * tell a mocked position from a real one, so `mock` is never sent.
  *
  * SDK-44: web evidence is unattested, and the server's review gate
@@ -22,7 +21,7 @@
  */
 
 import { txt, type FlowCopy } from './copy';
-import { sampleBestFix, type PositionFix } from './location';
+import { isUsableAccuracy, isUsableFix, sampleBestFix, type PositionFix } from './location';
 
 /** One reading as the server reads it (`BurstReading`). */
 export interface BurstReading {
@@ -32,14 +31,51 @@ export interface BurstReading {
   captured_at: string;
 }
 
-/** The burst of a check-in (`CheckInBurst`). */
+/**
+ * A burst as this client holds it. Only `burst_id` and `readings` go on the
+ * wire (haa-phase1-contract.md, "Shared: a burst"): `trigger` and
+ * `attestation_tier` are kept for the screens and never sent, and `ended_at`
+ * is when sampling stopped, against which old readings are dropped.
+ */
 export interface CheckInBurst {
   burst_id: string;
-  /** SDK-12: `check_in` for a check-in, `door` for a door photo's burst. */
+  /** SDK-12: `check_in` for a check-in, `door` for a door photo's burst. Internal. */
   trigger: 'check_in' | 'door';
   readings: BurstReading[];
-  /** The web never attests (SDK-10). */
+  /** The web never attests (SDK-10). Internal: the server sets the tier. */
   attestation_tier: 'none';
+  /** When sampling stopped (ISO 8601). Internal. */
+  ended_at?: string;
+}
+
+/** The burst exactly as the contract sends it. */
+export interface WireBurst {
+  burst_id: string;
+  readings: BurstReading[];
+}
+
+/** A reading captured longer than this before the burst ended is dropped (contract). */
+export const BURST_MAX_READING_AGE_MS = 60_000;
+
+/**
+ * The burst for the wire: `{burst_id, readings}` and nothing else. Every
+ * reading is checked again as the contract asks: finite, in range, not
+ * within 0.0001 degrees of 0,0, accuracy a non-negative number or null, and
+ * captured no more than 60 s before the burst ended. `mock` is never sent:
+ * the web cannot know, and absent means unknown. With no usable reading the
+ * burst still goes, with `readings: []`.
+ */
+export function toWireBurst(burst: CheckInBurst, endedAt?: Date): WireBurst {
+  const end = endedAt ?? (burst.ended_at ? new Date(burst.ended_at) : new Date());
+  const cutoff = end.getTime() - BURST_MAX_READING_AGE_MS;
+  const readings: BurstReading[] = [];
+  for (const r of burst.readings) {
+    if (!isUsableFix(r.lat, r.lng) || (Math.abs(r.lat) < 0.0001 && Math.abs(r.lng) < 0.0001)) continue;
+    const at = Date.parse(r.captured_at);
+    if (!Number.isFinite(at) || at < cutoff) continue;
+    readings.push({ lat: r.lat, lng: r.lng, accuracy_m: isUsableAccuracy(r.accuracy_m) ? r.accuracy_m : null, captured_at: new Date(at).toISOString() });
+  }
+  return { burst_id: burst.burst_id, readings };
 }
 
 /** A burst holds at most 5 fixes (8.4). */
@@ -83,25 +119,35 @@ export function sampleCheckInBurst(
   opts: { burstId?: string; maxWaitMs?: number; now?: () => Date; trigger?: CheckInBurst['trigger'] } = {},
 ): { promise: Promise<BurstOutcome>; cancel: () => void } {
   const burst: CheckInBurst = { burst_id: opts.burstId ?? newBurstId(), trigger: opts.trigger ?? 'check_in', readings: [], attestation_tier: 'none' };
-  if (!geolocation) return { promise: Promise.resolve({ state: 'unavailable', burst }), cancel: () => {} };
   const now = opts.now ?? (() => new Date());
+  if (!geolocation) {
+    burst.ended_at = now().toISOString();
+    return { promise: Promise.resolve({ state: 'unavailable', burst }), cancel: () => {} };
+  }
   const sampler = sampleBestFix(geolocation, { maxWaitMs: opts.maxWaitMs ?? CHECK_IN_SAMPLE_MS }, (fix) => {
     burst.readings.push(readingFrom(fix, now()));
     if (burst.readings.length > BURST_MAX_FIXES) burst.readings.shift();
   });
   return {
-    promise: sampler.promise.then((r) => ({ state: r.state, burst })),
-    cancel: sampler.cancel,
+    promise: sampler.promise.then((r) => { burst.ended_at = now().toISOString(); return { state: r.state, burst }; }),
+    cancel: () => { if (!burst.ended_at) burst.ended_at = now().toISOString(); sampler.cancel(); },
   };
 }
 
 /**
- * The inputs a check-in sends: the burst and the face session it ran
- * (`{burst, session_id}`, 16.3 and the server's CheckInArgs). The kind of
- * check-in (`required`, `top_up` ...) is the server's to decide.
+ * The inputs a check-in sends, exactly `{burst, session_id}` (contract, and
+ * the server's CheckInArgs). The kind of check-in (`required`, `top_up` ...)
+ * is the server's to decide.
  */
-export function buildCheckInBody(burst: CheckInBurst, sessionId: string | null): { burst: CheckInBurst; session_id: string | null } {
-  return { burst: { ...burst, readings: burst.readings.map((r) => ({ ...r })) }, session_id: sessionId };
+export function buildCheckInBody(burst: CheckInBurst, sessionId: string | null): { burst: WireBurst; session_id: string | null } {
+  return { burst: toWireBurst(burst), session_id: sessionId };
+}
+
+/** The check-in result the server returns (`check_in` on the advance response, or the out-of-run route). */
+export interface CheckInResultBody {
+  result: string;
+  unit_date?: string | null;
+  message_key: string;
 }
 
 /** The server's check-in results (CheckInResult), plus what a refused call means. */

@@ -11,7 +11,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DoorSurface, type DoorMedia } from '../DoorSurface';
 import {
-  DOOR_DOCUMENT_TYPE, DOOR_JPEG_QUALITY, DOOR_MAX_LONG_EDGE, buildDoorInputs, cameraErrorReason, captureDoorFrame, doorCameraConstraints, doorFrameSize,
+  DOOR_DOCUMENT_TYPE, DOOR_JPEG_QUALITY, DOOR_MAX_LONG_EDGE, buildDoorInputs, cameraErrorReason, contractCameraError, doorPhotoLimits, captureDoorFrame, doorCameraConstraints, doorFrameSize,
 } from '../door';
 import type { LocationEnv } from '../location';
 
@@ -80,9 +80,28 @@ describe('door photo contract', () => {
     expect(DOOR_DOCUMENT_TYPE).toBe('frontage');
   });
   it('builds the advance inputs', () => {
-    const burst = { burst_id: 'b', trigger: 'door' as const, readings: [], attestation_tier: 'none' as const };
-    expect(buildDoorInputs([{ documentId: 'd1', takenAt: 't', burst }])).toEqual({ door_capability: 'photo', photos: [{ document_id: 'd1', taken_at: 't', burst }] });
-    expect(buildDoorInputs([], 'denied')).toEqual({ door_capability: 'photo', photos: [], camera_error: 'denied' });
+    const at = '2026-12-03T17:12:04.000Z';
+    const burst = { burst_id: 'b', trigger: 'door' as const, readings: [{ lat: 6.6, lng: 3.3, accuracy_m: null, captured_at: at }], attestation_tier: 'none' as const, ended_at: at };
+    const inputs = buildDoorInputs([{ documentId: 'd1', capturedAt: at, burst }]);
+    expect(inputs).toEqual({ capability: 'photo', photos: [{ document_id: 'd1', captured_at: at, burst: { burst_id: 'b', readings: [{ lat: 6.6, lng: 3.3, accuracy_m: null, captured_at: at }] } }] });
+    expect(inputs).not.toHaveProperty('camera_error');
+    // A photo with no burst still sends one, empty.
+    const empty = buildDoorInputs([{ documentId: 'd2', capturedAt: at, burst: null }]) as { photos: { burst: { burst_id: string; readings: unknown[] } }[] };
+    expect(Object.keys(empty.photos[0].burst).sort()).toEqual(['burst_id', 'readings']);
+    expect(empty.photos[0].burst.readings).toEqual([]);
+    expect(buildDoorInputs([], 'denied')).toEqual({ capability: 'photo', photos: [], camera_error: 'denied' });
+  });
+  it('sends only the contract\'s two camera errors', () => {
+    expect(contractCameraError('denied')).toBe('denied');
+    expect(contractCameraError('blocked')).toBe('denied');
+    expect(contractCameraError('not_found')).toBe('unavailable');
+    expect(contractCameraError('in_use')).toBe('unavailable');
+  });
+  it('reads the step\'s photo counts, held to 1 to 3', () => {
+    expect(doorPhotoLimits({})).toEqual({ min: 1, max: 3 });
+    expect(doorPhotoLimits({ min_photos: 2, max_photos: 2 })).toEqual({ min: 2, max: 2 });
+    expect(doorPhotoLimits({ min_photos: 5, max_photos: 9 })).toEqual({ min: 3, max: 3 });
+    expect(doorPhotoLimits({ min_photos: 3, max_photos: 1 })).toEqual({ min: 1, max: 1 });
   });
   it('names why the camera did not open', () => {
     expect(cameraErrorReason({ name: 'NotAllowedError' })).toBe('denied');
@@ -129,9 +148,11 @@ describe('door photo screen', () => {
     await click('Use these photos');
     await flush();
     const inputs = s.onSubmit.mock.calls[0][0];
-    expect(inputs.door_capability).toBe('photo');
+    expect(Object.keys(inputs).sort()).toEqual(['capability', 'photos']);
+    expect(inputs.capability).toBe('photo');
+    expect(Object.keys(inputs.photos[0]).sort()).toEqual(['burst', 'captured_at', 'document_id']);
     expect(inputs.photos.map((p: { document_id: string }) => p.document_id)).toEqual(['doc_1', 'doc_2', 'doc_3']);
-    expect(inputs.photos[0].burst).toMatchObject({ trigger: 'door', attestation_tier: 'none' });
+    expect(inputs.photos[0].burst).toEqual({ burst_id: expect.any(String), readings: [] });
     // The camera is stopped and no local copy is left.
     expect(s.track.stop).toHaveBeenCalled();
     expect(revoked).toEqual(['blob:1', 'blob:2', 'blob:3']);
@@ -156,7 +177,7 @@ describe('door photo screen', () => {
     await click('Open the camera');
     expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/turned off/);
     await click('Continue without photos');
-    expect(s.onSubmit).toHaveBeenCalledWith({ door_capability: 'photo', photos: [], camera_error: 'denied' });
+    expect(s.onSubmit).toHaveBeenCalledWith({ capability: 'photo', photos: [], camera_error: 'denied' });
   });
 
   it('stops the camera when the step goes away', async () => {

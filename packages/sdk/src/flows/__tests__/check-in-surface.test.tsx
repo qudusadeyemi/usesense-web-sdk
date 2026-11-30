@@ -119,7 +119,7 @@ describe('the runner runs a check_in step', () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url, body: init?.body ? JSON.parse(init.body as string) : undefined });
       if (url.endsWith('/init-session')) return new Response(JSON.stringify({ session_id: 'sess_9', session_token: 'st', nonce: 'n', policy: {}, upload: {}, geometric_coherence: null }), { status: 200 });
-      if (url.endsWith('/advance')) return new Response(JSON.stringify({ ...view, flowRun: { ...view.flowRun, state: 'awaiting_review', pendingAction: null } }), { status: 200 });
+      if (url.endsWith('/advance')) return new Response(JSON.stringify({ ...view, flowRun: { ...view.flowRun, state: 'awaiting_review', pendingAction: null }, check_in: { result: 'counted', unit_date: '2026-12-02', message_key: 'check_in.counted' } }), { status: 200 });
       if (url.includes('/address/consents')) return new Response(null, { status: 204 });
       return new Response(JSON.stringify(view), { status: 200 });
     }));
@@ -138,10 +138,17 @@ describe('the runner runs a check_in step', () => {
     await click('engine sess_9');
     await flush();
     const adv = calls.find((c) => c.url.endsWith('/advance'))!;
-    expect(adv.body!.inputs).toMatchObject({ session_id: 'sess_9', burst: { trigger: 'check_in', readings: [], attestation_tier: 'none' } });
-    expect(adv.body!.inputs).not.toHaveProperty('sessionId');
+    // Exactly {burst, session_id}; the burst is {burst_id, readings}, sent with none.
+    expect(Object.keys(adv.body!.inputs as object).sort()).toEqual(['burst', 'session_id']);
+    expect((adv.body!.inputs as { session_id: string }).session_id).toBe('sess_9');
+    expect(Object.keys((adv.body!.inputs as { burst: object }).burst).sort()).toEqual(['burst_id', 'readings']);
+    expect((adv.body!.inputs as { burst: { readings: unknown[] } }).burst.readings).toEqual([]);
     expect(calls.find((c) => c.url.includes('/address/consents'))?.body).toMatchObject({ purpose: 'address.check_in', action: 'granted' });
-    // Held for review: the end screen says so, never "verified".
+    // The check_in result on the advance response comes first, received and
+    // reviewed (SDK-44), never passed; then the run's own end screen.
+    expect(host.textContent).toMatch(/Check-in received/);
+    expect(host.textContent).not.toMatch(/passed|verified|confirmed/i);
+    await click('Continue');
     expect(host.textContent).toMatch(/Under review/);
   });
 });

@@ -27,7 +27,7 @@ import {
   type LocationEnv, type LocationState, type PositionFix,
 } from './location';
 import { FRONTAGE_DOCUMENT_TYPE, FRONTAGE_SUBMIT_WAIT_MS, frontageCaptureMethod, prepareFrontagePhoto } from './frontage';
-import { FlowError, type CameraFacing, type CaptureHints, type FlowRunResult, type FlowRunView, type FormField, type IdTypeOption, type InfoAction, type InfoBulletIcon, type PendingAction, type RunFlowOptions } from './types';
+import { FlowError, type CheckInOutcome, type CameraFacing, type CaptureHints, type FlowRunResult, type FlowRunView, type FormField, type IdTypeOption, type InfoAction, type InfoBulletIcon, type PendingAction, type RunFlowOptions } from './types';
 import { assessDocumentFrame, DEFAULT_DOCUMENT_THRESHOLDS, guidanceFor, isCaptureReady } from './capture-quality';
 import { isPdf, pdfFirstPageToJpegBase64 } from './pdf';
 import { injectBrandFonts, mergeAppearance, useFlowTheme, type FlowAppearance } from './theme';
@@ -40,8 +40,8 @@ import type { AddressDraft } from './address';
 import { AddressSurface } from './AddressSurface';
 import { CheckInSurface } from './CheckInSurface';
 import { DoorSurface } from './DoorSurface';
-import { DOOR_DOCUMENT_TYPE } from './door';
-import { buildCheckInBody, type CheckInBurst } from './check-in';
+import { DOOR_DOCUMENT_TYPE, doorPhotoLimits } from './door';
+import { buildCheckInBody, checkInOutcomeCopy, type CheckInBurst } from './check-in';
 import {
   Centered, CopyCtx, FieldRow, primerTokens, PrimaryButton, SecondaryButton, Spinner, ThemeCtx, humanise, normaliseField, useCopy, useTheme, validateFieldValue,
 } from './ui';
@@ -79,6 +79,9 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
   // The burst of a check-in whose selfie is running: set when the check-in
   // starts its face capture, read when the capture completes.
   const checkInBurstRef = useRef<CheckInBurst | null>(null);
+  // What the server decided for the check-in just submitted (`check_in` on
+  // the advance response): shown once, before whatever comes next.
+  const [checkInOutcome, setCheckInOutcome] = useState<CheckInOutcome | null>(null);
 
   // Resolve the active theme from the merged appearance: the developer's SDK-init
   // `appearance` over the operator's dashboard appearance (branding) over the
@@ -116,6 +119,7 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
     setBusy(true);
     try {
       const next = await clientRef.current.advance(inputs);
+      if (next.check_in && typeof next.check_in.message_key === 'string') setCheckInOutcome(next.check_in);
       locationDraftRef.current = null;
       addressDraftRef.current = null;
       setView(next);
@@ -201,6 +205,8 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
         locationDraftRef={locationDraftRef}
         addressDraftRef={addressDraftRef}
         checkInBurstRef={checkInBurstRef}
+        checkInOutcome={checkInOutcome}
+        onCheckInOutcomeSeen={() => setCheckInOutcome(null)}
         addressApi={addressApiRef.current}
         clientRef={clientRef}
         advance={advance}
@@ -221,7 +227,7 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
 // the early returns). Pure presentation + the existing handler wiring; no
 // control-flow changes from the original FlowRunner.
 function RunnerBody({
-  view, busy, busyMessage, busySubtitle, captureSession, options, fieldErrors, locationDraftRef, addressDraftRef, addressApi, checkInBurstRef,
+  view, busy, busyMessage, busySubtitle, captureSession, options, fieldErrors, locationDraftRef, addressDraftRef, addressApi, checkInBurstRef, checkInOutcome, onCheckInOutcomeSeen,
   clientRef, advance, fail, setView, setBusy, setBusyMessage, setBusySubtitle, setCaptureSession, onResult,
 }: {
   view: FlowRunView | null;
@@ -235,6 +241,8 @@ function RunnerBody({
   addressDraftRef: React.MutableRefObject<{ stepKey: string; draft: AddressDraft } | null>;
   addressApi: AddressRunClient;
   checkInBurstRef: React.MutableRefObject<CheckInBurst | null>;
+  checkInOutcome: CheckInOutcome | null;
+  onCheckInOutcomeSeen: () => void;
   clientRef: React.MutableRefObject<ReturnType<typeof createFlowsClient>>;
   advance: (inputs?: Record<string, unknown>) => Promise<void>;
   fail: (err: unknown) => void;
@@ -252,6 +260,21 @@ function RunnerBody({
   // Code first (BRAND-v1): the developer's logo and name over the dashboard's.
   const brand = codeFirstBranding(view.branding, options);
   const primary = t.primary;
+
+  // A check-in just submitted: its result first, in the server's words with
+  // the SDK-44 rule (received and reviewed, never passed), then on.
+  if (checkInOutcome && !busy) {
+    const o = checkInOutcomeCopy(checkInOutcome.result, checkInOutcome.message_key, copy?.checkIn);
+    return (
+      <Frame brand={brand} onCancel={onCheckInOutcomeSeen}>
+        <div role="status" aria-live="polite">
+          <Centered title={o.title} subtitle={o.body}>
+            <PrimaryButton color={primary} onClick={onCheckInOutcomeSeen}>{txt(copy?.buttons?.continue, 'Continue')}</PrimaryButton>
+          </Centered>
+        </div>
+      </Frame>
+    );
+  }
 
   // A settled run (terminal, or held for review) shows its end screen, and
   // the result goes back when the person taps Done, as on iOS and Android.
@@ -484,8 +507,11 @@ function Surface(props: SurfaceProps) {
     />;
   }
   if (action.kind === 'capture' && action.capture === 'door') {
+    const limits = doorPhotoLimits(action);
     return <DoorSurface
       key={props.stepKey}
+      minPhotos={limits.min}
+      maxPhotos={limits.max}
       color={props.primary}
       busy={props.busy}
       api={props.addressApi}

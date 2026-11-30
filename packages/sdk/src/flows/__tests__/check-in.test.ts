@@ -5,7 +5,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BURST_MAX_FIXES, buildCheckInBody, checkInOutcomeCopy, newBurstId, reviewNotice, sampleCheckInBurst } from '../check-in';
+import { BURST_MAX_FIXES, buildCheckInBody, checkInOutcomeCopy, newBurstId, reviewNotice, sampleCheckInBurst, toWireBurst, type CheckInBurst } from '../check-in';
 
 function fakeGeo() {
   let success: PositionCallback | null = null;
@@ -47,7 +47,9 @@ describe('sampleCheckInBurst', () => {
     const g = fakeGeo();
     const s = sampleCheckInBurst(g.geo, { burstId: 'b2' });
     g.fail(1);
-    expect(await s.promise).toEqual({ state: 'denied', burst: { burst_id: 'b2', trigger: 'check_in', readings: [], attestation_tier: 'none' } });
+    const r = await s.promise;
+    expect(r.state).toBe('denied');
+    expect(toWireBurst(r.burst)).toEqual({ burst_id: 'b2', readings: [] });
   });
 
   it('never sends null island', async () => {
@@ -64,10 +66,44 @@ describe('sampleCheckInBurst', () => {
   });
 });
 
+describe('the wire burst (contract: Shared, a burst)', () => {
+  const END = new Date('2026-12-02T22:15:00Z');
+  const burst = (readings: CheckInBurst['readings']): CheckInBurst => ({ burst_id: 'b', trigger: 'check_in', readings, attestation_tier: 'none', ended_at: END.toISOString() });
+  const at = (sAgo: number) => new Date(END.getTime() - sAgo * 1000).toISOString();
+
+  it('carries burst_id and readings only: no trigger, no attestation, no mock', () => {
+    const w = toWireBurst(burst([{ lat: 6.6, lng: 3.3, accuracy_m: 12, captured_at: at(5) }]));
+    expect(Object.keys(w).sort()).toEqual(['burst_id', 'readings']);
+    expect(Object.keys(w.readings[0]).sort()).toEqual(['accuracy_m', 'captured_at', 'lat', 'lng']);
+    expect(w).toEqual({ burst_id: 'b', readings: [{ lat: 6.6, lng: 3.3, accuracy_m: 12, captured_at: at(5) }] });
+  });
+  it('drops a reading captured more than 60 s before the burst ended', () => {
+    const w = toWireBurst(burst([{ lat: 6.6, lng: 3.3, accuracy_m: 5, captured_at: at(61) }, { lat: 6.7, lng: 3.3, accuracy_m: 5, captured_at: at(60) }]));
+    expect(w.readings.map((r) => r.lat)).toEqual([6.7]);
+  });
+  it('drops near 0,0, out-of-range and non-finite coordinates', () => {
+    const w = toWireBurst(burst([
+      { lat: 0.00005, lng: -0.00005, accuracy_m: 5, captured_at: at(1) },
+      { lat: 91, lng: 3, accuracy_m: 5, captured_at: at(1) },
+      { lat: Number.NaN, lng: 3, accuracy_m: 5, captured_at: at(1) },
+    ]));
+    expect(w.readings).toEqual([]);
+  });
+  it('sends null, never a negative or missing accuracy', () => {
+    const w = toWireBurst(burst([{ lat: 6.6, lng: 3.3, accuracy_m: -1, captured_at: at(1) }, { lat: 6.6, lng: 3.3, accuracy_m: null, captured_at: at(1) }]));
+    expect(w.readings.map((r) => r.accuracy_m)).toEqual([null, null]);
+  });
+  it('keeps the burst with empty readings when nothing is usable', () => {
+    expect(toWireBurst(burst([]))).toEqual({ burst_id: 'b', readings: [] });
+  });
+});
+
 describe('the body', () => {
-  it('is {burst, session_id}', () => {
-    const burst = { burst_id: 'b', trigger: 'check_in' as const, readings: [], attestation_tier: 'none' as const };
-    expect(buildCheckInBody(burst, 'sess_1')).toEqual({ burst, session_id: 'sess_1' });
+  it('is exactly {burst, session_id}', () => {
+    const b: CheckInBurst = { burst_id: 'b', trigger: 'check_in', readings: [], attestation_tier: 'none' };
+    const body = buildCheckInBody(b, 'sess_1');
+    expect(Object.keys(body).sort()).toEqual(['burst', 'session_id']);
+    expect(body).toEqual({ burst: { burst_id: 'b', readings: [] }, session_id: 'sess_1' });
   });
   it('mints a v4 uuid', () => {
     expect(newBurstId()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);

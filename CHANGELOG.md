@@ -46,17 +46,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Map search is not built yet.
 - **Check-in step** (`check_in` kind, `check_in_v1`, exported as
   `CHECK_IN_CAPABILITY`): a location burst, then the selfie through the
-  existing face capture, submitted as `{burst, session_id}`. The person is
-  told at the start that a browser check-in is reviewed by a person.
+  existing face capture, submitted as exactly `{burst, session_id}`, the
+  burst being `{burst_id, readings}` (sent with `readings: []` when nothing
+  was read; readings older than 60 s at the end of the burst are dropped).
+  The person is told at the start that a browser check-in is reviewed by a
+  person, and the `check_in` result on the advance response is shown next,
+  as received and reviewed, never as passed. `FlowRunView` gains the
+  optional `check_in` and `door` fields.
 - **Door photo step** (`door` kind, `door_photo_v1`, exported as
   `DOOR_PHOTO_CAPABILITY`): one to three photos from the in-page camera,
-  960 px JPEG, each tied to a location burst.
+  960 px JPEG, each tied to a location burst, advanced with
+  `{capability: 'photo', photos: [{document_id, captured_at, burst}]}`, or
+  `photos: []` and `camera_error` (`denied` or `unavailable`) when the camera
+  could not open. Honours the step's `min_photos` and `max_photos`.
 - `check_in_v1` and `door_photo_v1` are declared only where the camera can
   open: https, `getUserMedia`, and a permissions policy that allows
   `camera`. A cross-origin iframe needs `allow="camera; geolocation"`.
 - **`flows.checkIn(options)`**: a check-in opened from a prompt link. Reads
   and removes the one-time exchange code from the page address, swaps it for
-  a token kept in memory only, and runs the check-in. New types
+  a token kept in memory only (`POST /v1/address/tokens/exchange` with
+  `{code, binding}`, a random id per page), and runs the check-in under the
+  window's routes. A prompt with no window is refused. New types
   `CheckInLinkOptions` and `CheckInLinkResult`.
 - Each new step asks for consent on its own screen before any browser
   prompt and links to "What's collected and how to stop".

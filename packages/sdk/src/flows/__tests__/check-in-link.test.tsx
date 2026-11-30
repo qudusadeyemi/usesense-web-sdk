@@ -41,10 +41,10 @@ describe('prompt links', () => {
     scrubCodeFromLocation({ location: { href: LINK } as Location, history: { state: null, replaceState } as unknown as History });
     expect(replaceState).toHaveBeenCalledWith(null, '', 'https://bank.example/check-in?n=nt_1&a=check_in&w=win_1');
   });
-  it('checks in under the window when there is one, else the claim', () => {
-    expect(checkInBase({ windowId: 'w 1', claimId: 'c1' })).toBe('/v1/address/windows/w%201');
-    expect(checkInBase({ windowId: null, claimId: 'c1' })).toBe('/v1/address/claims/c1');
-    expect(() => checkInBase({ windowId: null, claimId: null })).toThrow();
+  it('checks in under the window', () => {
+    expect(checkInBase({ windowId: 'w 1' })).toBe('/v1/address/windows/w%201');
+    // The contract has no check-in route for a claim alone.
+    expect(() => checkInBase({ windowId: null })).toThrow();
   });
 });
 
@@ -60,18 +60,20 @@ describe('address token client', () => {
   }
   it('swaps the code with no credential, then sends the token only as a Bearer header', async () => {
     const { c, call } = client([
-      new Response(JSON.stringify({ token: TOKEN, expires_at: 'x', window_id: 'win_1' }), { status: 200 }),
+      new Response(JSON.stringify({ token: TOKEN, token_type: 'observation', expires_at: 'x', window_id: 'win_1', attestation_tier: 'none' }), { status: 200 }),
       new Response(JSON.stringify({ session_id: 's' }), { status: 200 }),
       new Response(JSON.stringify({ result: 'counted', message_key: 'check_in.counted' }), { status: 200 }),
     ]);
-    const t = await c.exchange('xc_1');
+    const t = await c.exchange('xc_1', 'web_0123456789abcdef');
+    expect(t).toMatchObject({ token: TOKEN, tokenType: 'observation', windowId: 'win_1' });
     expect(call(0).url).toBe('https://api.example/v1/address/tokens/exchange');
-    expect(call(0).body).toEqual({ code: 'xc_1' });
+    expect(call(0).body).toEqual({ code: 'xc_1', binding: 'web_0123456789abcdef' });
     expect(call(0).headers).not.toHaveProperty('authorization');
     await c.initCheckInSession(t);
     expect(call(1).url).toBe('https://api.example/v1/address/windows/win_1/check-ins/init-session');
     expect(call(1).body.purpose).toBe('check_in');
-    const burst = { burst_id: 'b', trigger: 'check_in' as const, readings: [], attestation_tier: 'none' as const };
+    expect(call(1).init.method).toBe('POST');
+    const burst = { burst_id: 'b', readings: [] };
     await c.submitCheckIn(t, { burst, session_id: 's' });
     expect(call(2).url).toBe('https://api.example/v1/address/windows/win_1/check-ins');
     expect(call(2).body).toEqual({ burst, session_id: 's' });
@@ -83,7 +85,7 @@ describe('address token client', () => {
   });
   it('reads a used or expired code (410 code_invalid) as an invalid link', async () => {
     const { c } = client([new Response(JSON.stringify({ error: 'gone', code: 'code_invalid' }), { status: 410 })]);
-    await expect(c.exchange('xc_1')).rejects.toMatchObject({ code: 'token_invalid', serverCode: 'code_invalid' });
+    await expect(c.exchange('xc_1', 'web_0123456789abcdef')).rejects.toMatchObject({ code: 'token_invalid', serverCode: 'code_invalid' });
   });
 });
 
@@ -145,7 +147,11 @@ describe('the check-in opened from a link', () => {
       'https://api.example/v1/address/windows/win_1/check-ins',
     ]);
     expect(calls[1].body).toMatchObject({ purpose: 'address.check_in', action: 'granted', screen_id: 'web/check-in/explain' });
-    expect(calls[3].body).toMatchObject({ session_id: 'sess_1', burst: { trigger: 'check_in', attestation_tier: 'none' } });
+    expect(calls[0].body.code).toBe('xc_secret');
+    expect(String(calls[0].body.binding)).toMatch(/^[A-Za-z0-9_-]{8,128}$/);
+    expect(Object.keys(calls[3].body).sort()).toEqual(['burst', 'session_id']);
+    expect(calls[3].body.session_id).toBe('sess_1');
+    expect(Object.keys(calls[3].body.burst as object).sort()).toEqual(['burst_id', 'readings']);
     for (const c of calls.slice(1)) expect(c.headers.authorization).toBe(`Bearer ${TOKEN}`);
     // SDK-44: counted by the server, but the person is told it is received and reviewed.
     expect(host.textContent).toMatch(/Check-in received/);
@@ -169,6 +175,15 @@ describe('the check-in opened from a link', () => {
     expect(document.activeElement?.tagName).toBe('H1');
     await click('Done');
     expect(onError.mock.calls[0][0]).toMatchObject({ code: 'token_invalid' });
+  });
+
+  it('refuses a prompt with no window: only a window has a check-in route', async () => {
+    const calls = fakeServer({ '/tokens/exchange': new Response(JSON.stringify({ token: 'adt_x', token_type: 'address', claim_id: 'cl_1' }), { status: 200 }) });
+    window.history.replaceState(null, '', '/check-in?c=cl_1&code=xc_2');
+    await act(async () => { root.render(<CheckInApp options={{ apiBaseUrl: 'https://api.example' }} onResult={() => {}} onError={() => {}} />); });
+    await flush();
+    expect(calls.map((c) => c.url)).toEqual(['https://api.example/v1/address/tokens/exchange']);
+    expect(host.textContent).toMatch(/not for a check-in/);
   });
 
   it('does not ask the server anything for a link without a code', async () => {

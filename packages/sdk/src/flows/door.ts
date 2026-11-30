@@ -10,17 +10,14 @@
  * Each photo is tied to a location burst started at the shutter and closed
  * within 10 seconds (DR-15), read with the location kind's sampler.
  *
- * Upload. The server has no door endpoint and no door `documentType` yet.
- * The photos go through the run's existing document route as
- * `documentType: "frontage"`, the store-only type the server already checks
- * for the frontage photo of a location step (modules/address/capture/
- * frontage.ts), and the step is advanced with their ids. Both the type and the
- * advance keys are this client's proposal until the server's door adapter
- * lands: see DOOR_DOCUMENT_TYPE and buildDoorInputs.
+ * Upload (haa-phase1-contract.md, "The door kind"): each photo goes through
+ * the run's document route with `documentType: "frontage"` and
+ * `captureMethod: "camera"` (store only), and the step is advanced with their
+ * ids: see DOOR_DOCUMENT_TYPE and buildDoorInputs.
  */
 
 import { computeResizeTarget } from '../prepare-document-image';
-import type { CheckInBurst } from './check-in';
+import { newBurstId, toWireBurst, type CheckInBurst } from './check-in';
 import { FRONTAGE_DOCUMENT_TYPE } from './frontage';
 
 /** Capture capability reported for a web door capture (DR-5): photos only. */
@@ -34,11 +31,7 @@ export const DOOR_MIN_PHOTOS = 1;
 export const DOOR_MAX_PHOTOS = 3;
 /** A burst tied to a photo closes within this long of the shutter (DR-15). */
 export const DOOR_BURST_MS = 10_000;
-/**
- * The `documentType` door photos are uploaded under: the server's existing
- * frontage type, the only store-only photo type it has. A dedicated door type
- * is a server gap.
- */
+/** The `documentType` door photos are uploaded under (contract). */
 export const DOOR_DOCUMENT_TYPE = FRONTAGE_DOCUMENT_TYPE;
 
 /** Version of the door screens' wording, recorded with the consent (PR-3). */
@@ -98,27 +91,49 @@ export function blobToBase64(blob: Blob): Promise<string> {
 /** One stored door photo. */
 export interface DoorPhoto {
   documentId: string;
-  takenAt: string;
+  /** Shutter time, ISO 8601 UTC. */
+  capturedAt: string;
+  /** Its burst; null when none was taken (sent as an empty burst, never omitted). */
   burst: CheckInBurst | null;
 }
 
+/** The contract's two camera errors. */
+export type DoorCameraError = 'denied' | 'unavailable';
+
 /**
- * The inputs a door step advances with. Proposed keys, pending the server's
- * door adapter: `door_capability` (DR-5, always `photo` on the web), and one
- * entry per stored photo with its document id, shutter time and burst. With
- * no photo (the camera could not open) `photos` is empty and `camera_error`
- * names why, so the server can wait or skip as the step's profile says.
+ * The inputs a door step advances with, exactly as the contract has them:
+ *
+ *   {capability: "photo", photos: [{document_id, captured_at, burst}], camera_error?}
+ *
+ * Every photo carries a burst (`{burst_id, readings}`), with `readings: []`
+ * when nothing usable was read. `camera_error` goes only when no photo could
+ * be taken, and then `photos` is `[]`.
  */
-export function buildDoorInputs(photos: DoorPhoto[], cameraError?: string | null): Record<string, unknown> {
+export function buildDoorInputs(photos: DoorPhoto[], cameraError?: DoorCameraError | null): Record<string, unknown> {
+  if (cameraError && photos.length === 0) return { capability: DOOR_CAPABILITY_VALUE, photos: [], camera_error: cameraError };
   return {
-    door_capability: DOOR_CAPABILITY_VALUE,
+    capability: DOOR_CAPABILITY_VALUE,
     photos: photos.map((p) => ({
       document_id: p.documentId,
-      taken_at: p.takenAt,
-      ...(p.burst ? { burst: p.burst } : {}),
+      captured_at: new Date(p.capturedAt).toISOString(),
+      burst: p.burst ? toWireBurst(p.burst) : { burst_id: newBurstId(), readings: [] },
     })),
-    ...(cameraError ? { camera_error: cameraError } : {}),
   };
+}
+
+/** The contract's camera error for a reason this screen shows. */
+export function contractCameraError(reason: string): DoorCameraError {
+  return reason === 'denied' || reason === 'blocked' ? 'denied' : 'unavailable';
+}
+
+/**
+ * The photo counts of a step: the action's `min_photos` and `max_photos`,
+ * held to 1 to 3 (DR-15) and min never above max.
+ */
+export function doorPhotoLimits(action: { min_photos?: number; max_photos?: number }): { min: number; max: number } {
+  const clamp = (v: unknown, d: number) => (typeof v === 'number' && Number.isInteger(v) ? Math.min(DOOR_MAX_PHOTOS, Math.max(DOOR_MIN_PHOTOS, v)) : d);
+  const max = clamp(action.max_photos, DOOR_MAX_PHOTOS);
+  return { min: Math.min(clamp(action.min_photos, DOOR_MIN_PHOTOS), max), max };
 }
 
 /** Why the camera did not open, from a getUserMedia rejection. */

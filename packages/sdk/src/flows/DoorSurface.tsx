@@ -18,7 +18,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
   DOOR_BURST_MS, DOOR_CONSENT_SCREEN, DOOR_MAX_PHOTOS, DOOR_MIN_PHOTOS, DOOR_TEXT_VERSION, blobToBase64, buildDoorInputs,
-  cameraErrorReason, captureDoorFrame, doorCameraConstraints, type DoorPhoto,
+  cameraErrorReason, captureDoorFrame, contractCameraError, doorCameraConstraints, type DoorPhoto,
 } from './door';
 import { sampleCheckInBurst, type CheckInBurst } from './check-in';
 import { readLocationEnv, type LocationEnv } from './location';
@@ -35,7 +35,7 @@ export interface DoorMedia {
 interface Shot {
   key: number;
   url: string;
-  takenAt: string;
+  capturedAt: string;
   status: 'uploading' | 'done' | 'failed';
   documentId?: string;
   burst?: Promise<CheckInBurst | null>;
@@ -48,8 +48,10 @@ export function cameraErrorText(reason: string, d?: FlowCopy['door']): string {
   return txt(d?.cameraFailed, 'The camera could not be opened. Try again, or continue without photos.');
 }
 
-export function DoorSurface({ color, busy, api, onUpload, onSubmit, media, env, capture, toBase64 }: {
+export function DoorSurface({ color, busy, api, onUpload, onSubmit, media, env, capture, toBase64, minPhotos = DOOR_MIN_PHOTOS, maxPhotos = DOOR_MAX_PHOTOS }: {
   color: string; busy: boolean;
+  /** The step's photo counts (doorPhotoLimits). */
+  minPhotos?: number; maxPhotos?: number;
   api: Pick<AddressRunClient, 'recordConsent' | 'collected'> | null;
   /** Store one photo (base64 JPEG); resolves to its document id. */
   onUpload: (base64: string) => Promise<string>;
@@ -144,7 +146,7 @@ export function DoorSurface({ color, busy, api, onUpload, onSubmit, media, env, 
 
   const shoot = async () => {
     const video = videoRef.current;
-    if (!video || shotsRef.current.length >= DOOR_MAX_PHOTOS) return;
+    if (!video || shotsRef.current.length >= maxPhotos) return;
     let blob: Blob;
     try {
       blob = await (capture ?? captureDoorFrame)(video);
@@ -153,7 +155,7 @@ export function DoorSurface({ color, busy, api, onUpload, onSubmit, media, env, 
       return;
     }
     const key = ++keyRef.current;
-    const takenAt = new Date().toISOString();
+    const capturedAt = new Date().toISOString();
     // DR-15: a burst from the shutter, closed within 10 seconds.
     const sampler = sampleCheckInBurst(envRef.current?.geolocation ?? null, { trigger: 'door', maxWaitMs: DOOR_BURST_MS });
     cancelsRef.current.push(sampler.cancel);
@@ -163,7 +165,7 @@ export function DoorSurface({ color, busy, api, onUpload, onSubmit, media, env, 
       if (acc != null) setAccuracy(acc);
     });
     const url = URL.createObjectURL(blob);
-    updateShots((prev) => [...prev, { key, url, takenAt, status: 'uploading', burst }]);
+    updateShots((prev) => [...prev, { key, url, capturedAt, status: 'uploading', burst }]);
     setStatus(txt(d?.uploading, 'Adding your photo…'));
     let documentId: string | null = null;
     try {
@@ -175,7 +177,7 @@ export function DoorSurface({ color, busy, api, onUpload, onSubmit, media, env, 
     updateShots((prev) => prev.map((s) => (s.key === key ? { ...s, status: documentId ? 'done' : 'failed', documentId: documentId ?? undefined } : s)));
     const count = shotsRef.current.findIndex((s) => s.key === key) + 1;
     setStatus(documentId
-      ? txt(d?.photoCount, 'Photo {n} of up to {max} added.').replace('{n}', String(count)).replace('{max}', String(DOOR_MAX_PHOTOS))
+      ? txt(d?.photoCount, 'Photo {n} of up to {max} added.').replace('{n}', String(count)).replace('{max}', String(maxPhotos))
       : txt(d?.uploadFailed, 'That photo did not upload. Take it again.'));
   };
 
@@ -188,11 +190,11 @@ export function DoorSurface({ color, busy, api, onUpload, onSubmit, media, env, 
 
   const finish = async () => {
     const done = shotsRef.current.filter((s) => s.status === 'done' && s.documentId);
-    if (done.length < DOOR_MIN_PHOTOS) return;
+    if (done.length < minPhotos) return;
     setPhase('submitting');
     stopCamera();
     const photos: DoorPhoto[] = [];
-    for (const s of done) photos.push({ documentId: s.documentId!, takenAt: s.takenAt, burst: (await s.burst) ?? null });
+    for (const s of done) photos.push({ documentId: s.documentId!, capturedAt: s.capturedAt, burst: (await s.burst) ?? null });
     dropLocalCopies();
     updateShots(() => []);
     onSubmit(buildDoorInputs(photos));
@@ -201,11 +203,11 @@ export function DoorSurface({ color, busy, api, onUpload, onSubmit, media, env, 
   const skip = () => {
     stopCamera();
     dropLocalCopies();
-    onSubmit(buildDoorInputs([], errorReason || 'unavailable'));
+    onSubmit(buildDoorInputs([], contractCameraError(errorReason)));
   };
 
   const uploading = shots.some((s) => s.status === 'uploading');
-  const ready = shots.filter((s) => s.status === 'done').length >= DOOR_MIN_PHOTOS && !uploading;
+  const ready = shots.filter((s) => s.status === 'done').length >= minPhotos && !uploading;
   const held = busy || phase === 'submitting';
 
   return (
@@ -253,7 +255,7 @@ export function DoorSurface({ color, busy, api, onUpload, onSubmit, media, env, 
             </ul>
           )}
           {(() => {
-            const off = held || phase !== 'live' || shots.length >= DOOR_MAX_PHOTOS;
+            const off = held || phase !== 'live' || shots.length >= maxPhotos;
             return (
               <button ref={shutterRef} type="button" disabled={off} aria-describedby={framingId} onClick={() => void shoot()} style={{
                 background: t.buttonStyle === 'outline' ? 'transparent' : color, color: t.buttonStyle === 'outline' ? color : t.primaryFg,

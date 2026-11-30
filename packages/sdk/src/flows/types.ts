@@ -203,13 +203,29 @@ export type PendingAction =
    * existing face capture. Sent only to a client that declared `check_in_v1`,
    * which the web does only where it can open the camera.
    */
-  | { kind: 'capture'; capture: 'check_in'; toolId?: string }
+  | {
+      kind: 'capture';
+      capture: 'check_in';
+      toolId?: string;
+      /** The residency window the check-in counts for. */
+      window_id?: string;
+      /** The slot it must fall in, and whether it is unannounced (RE-24). */
+      checkInConfig?: { slot?: { opens_at: string; closes_at: string }; unannounced?: boolean; expires_at?: string };
+    }
   /**
    * Photos of the front door or shop front, taken with the in-page camera.
    * Sent only to a client that declared `door_photo_v1`, which the web does
    * only where it can open the camera.
    */
-  | { kind: 'capture'; capture: 'door'; toolId?: string }
+  | {
+      kind: 'capture';
+      capture: 'door';
+      toolId?: string;
+      /** Photos needed, 1 by default. */
+      min_photos?: number;
+      /** Photos allowed, 3 by default. */
+      max_photos?: number;
+    }
   /** Device Trust with no camera: post the device's signals with `nonce`. */
   | { kind: 'capture'; capture: 'device'; toolId?: string; nonce?: string }
   | {
@@ -248,6 +264,21 @@ export interface IdTypeOption {
   numeric?: boolean;
 }
 
+/** The check-in result an advance returns beside the run view (haa-phase1-contract.md). */
+export interface CheckInOutcome {
+  result: string;
+  unit_date?: string | null;
+  message_key: string;
+}
+
+/** The door checks an advance returns beside the run view, once the server has them. */
+export interface DoorOutcome {
+  outcome: string;
+  checks?: Record<string, unknown>;
+  message_key: string;
+  rescan_allowed?: boolean;
+}
+
 export interface FlowRunView {
   flowRun: {
     id: string;
@@ -258,6 +289,10 @@ export interface FlowRunView {
     pendingAction: PendingAction | null;
   };
   definitionSteps: Array<{ id: string; type: string; label: string; toolId?: string }>;
+  /** Present on the advance that submitted a check-in: what the server decided. */
+  check_in?: CheckInOutcome;
+  /** Present on the advance that submitted door photos, when the server has checks. */
+  door?: DoorOutcome;
   stepRuns: Array<Record<string, unknown>>;
   branding: {
     display_name: string;
