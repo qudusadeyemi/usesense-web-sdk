@@ -173,6 +173,20 @@ describe('door photo screen', () => {
     expect(host.querySelectorAll('img')).toHaveLength(0);
   });
 
+  it('offers a way on when photos keep failing to upload: photos [] with camera_error unavailable', async () => {
+    const s = setup({ upload: async () => { throw new Error('503'); } });
+    await mount(s);
+    await click('Open the camera');
+    expect(button('Continue without photos')).toBeUndefined();
+    await click('Take photo');
+    await flush();
+    expect(host.textContent).toMatch(/did not upload/);
+    await click('Continue without photos');
+    expect(s.onSubmit).toHaveBeenCalledWith({ capability: 'photo', photos: [], camera_error: 'unavailable' });
+    expect(s.track.stop).toHaveBeenCalled();
+    expect(revoked).toEqual(['blob:1']);
+  });
+
   it('never traps the person when the camera is refused', async () => {
     const s = setup({ media: { getUserMedia: async () => { throw Object.assign(new Error('no'), { name: 'NotAllowedError' }); } } });
     await mount(s);

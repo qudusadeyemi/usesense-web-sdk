@@ -256,14 +256,24 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
     onSubmit(buildDoorInputs(photos));
   };
 
-  const skip = () => {
+  /**
+   * Continue without photos. After a camera that would not open, with the
+   * contract's reason for it; after uploads that failed, as `unavailable`
+   * (the contract allows `camera_error` only with `photos: []`, and a photo
+   * that cannot be stored is a camera that cannot give one).
+   */
+  const skip = (reason: string = errorReason) => {
     stopCamera();
+    cancelsRef.current.forEach((c) => c());
     dropLocalCopies();
-    onSubmit(buildDoorInputs([], contractCameraError(errorReason)));
+    updateShots(() => []);
+    onSubmit(buildDoorInputs([], contractCameraError(reason)));
   };
 
   const uploading = shots.some((s) => s.status === 'uploading');
   const ready = shots.filter((s) => s.status === 'done').length >= minPhotos && !uploading;
+  // An upload failed and the photos stored are not enough to go on: a way out.
+  const stuck = shots.some((s) => s.status === 'failed') && !ready && !uploading;
   const held = busy || phase === 'submitting';
 
   return (
@@ -325,6 +335,7 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
             );
           })()}
           <SecondaryButton disabled={held || !ready} onClick={() => void finish()}>{txt(d?.usePhotos, 'Use these photos')}</SecondaryButton>
+          {stuck && <SecondaryButton disabled={held} onClick={() => skip('unavailable')}>{txt(d?.skip, 'Continue without photos')}</SecondaryButton>}
         </>
       )}
 
@@ -332,7 +343,7 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
         <>
           <p role="alert" style={{ margin: 0, color: t.warning, fontFamily: t.fontBody, fontSize: 14 }}>{cameraErrorText(errorReason, d)}</p>
           <PrimaryButton color={color} disabled={held} onClick={() => void openCamera()}>{txt(copy?.buttons?.tryAgain, 'Try again')}</PrimaryButton>
-          <SecondaryButton disabled={held} onClick={skip}>{txt(d?.skip, 'Continue without photos')}</SecondaryButton>
+          <SecondaryButton disabled={held} onClick={() => skip()}>{txt(d?.skip, 'Continue without photos')}</SecondaryButton>
         </>
       )}
 
