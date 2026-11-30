@@ -48,8 +48,14 @@ export function cameraErrorText(reason: string, d?: FlowCopy['door']): string {
   return txt(d?.cameraFailed, 'The camera could not be opened. Try again, or continue without photos.');
 }
 
-export function DoorSurface({ color, busy, api, onUpload, onSubmit, media, env, capture, toBase64, minPhotos = DOOR_MIN_PHOTOS, maxPhotos = DOOR_MAX_PHOTOS }: {
+export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, media, env, capture, toBase64, minPhotos = DOOR_MIN_PHOTOS, maxPhotos = DOOR_MAX_PHOTOS }: {
   color: string; busy: boolean;
+  /**
+   * Why the server refused the last submit on this step. The explanation and
+   * consent were already given on this step, so the screen goes straight
+   * back to the live camera, with this line.
+   */
+  notice?: string;
   /** The step's photo counts (doorPhotoLimits). */
   minPhotos?: number; maxPhotos?: number;
   api: Pick<AddressRunClient, 'recordConsent' | 'collected'> | null;
@@ -105,6 +111,8 @@ export function DoorSurface({ color, busy, api, onUpload, onSubmit, media, env, 
   useEffect(() => {
     mountedRef.current = true;
     headingRef.current?.focus();
+    // A refused submit: back to the live camera, not the explanation.
+    if (notice) void openCamera();
     return () => {
       mountedRef.current = false;
       stopCamera();
@@ -242,6 +250,8 @@ export function DoorSurface({ color, busy, api, onUpload, onSubmit, media, env, 
           {txt(d?.subtitle, 'Take one to three photos of the front of your home or shop, from outside. Photos are taken here with your camera; you cannot upload one.')}
         </p>
       </div>
+
+      {notice && <p role="alert" style={{ margin: 0, color: t.warning, fontFamily: t.fontBody, fontSize: 14 }}>{notice}</p>}
 
       {phase === 'explain' && (
         <>

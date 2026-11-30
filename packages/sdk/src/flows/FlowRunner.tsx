@@ -33,7 +33,7 @@ import { isPdf, pdfFirstPageToJpegBase64 } from './pdf';
 import { injectBrandFonts, mergeAppearance, useFlowTheme, type FlowAppearance } from './theme';
 import { mergeCopy, txt, type FlowCopy } from './copy';
 import { codeFirstBranding } from './run-branding';
-import { endScreenCopy, endScreenKind, isSettled, resultFor, unsupportedStepCopy } from './run-state';
+import { endScreenCopy, endScreenKind, isSettled, isStepRefusal, resultFor, stepRefusedText, unsupportedStepCopy } from './run-state';
 import { apiV1Base } from '../utils/api-base';
 import { createAddressRunClient, type AddressRunClient } from './address-client';
 import type { AddressDraft } from './address';
@@ -82,6 +82,13 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
   // What the server decided for the check-in just submitted (`check_in` on
   // the advance response): shown once, before whatever comes next.
   const [checkInOutcome, setCheckInOutcome] = useState<CheckInOutcome | null>(null);
+  // A check-in or door submit the server refused (a bad burst, no session, a
+  // busy or ended window): shown on the step it belongs to after a re-read,
+  // instead of ending the run.
+  const [stepNotice, setStepNotice] = useState<{ stepKey: string; text: string } | null>(null);
+  // The view as of the last render, for the advance callback.
+  const viewRef = useRef<FlowRunView | null>(null);
+  viewRef.current = view;
 
   // Resolve the active theme from the merged appearance: the developer's SDK-init
   // `appearance` over the operator's dashboard appearance (branding) over the
@@ -122,9 +129,23 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
       if (next.check_in && typeof next.check_in.message_key === 'string') setCheckInOutcome(next.check_in);
       locationDraftRef.current = null;
       addressDraftRef.current = null;
+      setStepNotice(null);
       setView(next);
       setFieldErrors({});
     } catch (e) {
+      // A refused check-in or door submit is the step's to show, not the
+      // run's end: re-read the run and say so on whatever step it is at.
+      const pending = viewRef.current?.flowRun.pendingAction;
+      if (pending?.kind === 'capture' && (pending.capture === 'check_in' || pending.capture === 'door') && isStepRefusal(e)) {
+        try {
+          const fresh = await clientRef.current.get();
+          setStepNotice({ stepKey: fresh.flowRun.cursorStepId ?? '', text: stepRefusedText(e, copyRef.current) });
+          setView(fresh);
+        } catch (e2) {
+          fail(e2);
+        }
+        return;
+      }
       // Server form validation: surface per-field errors inline instead of
       // terminating the run via onError. Other FlowErrors propagate.
       if (e instanceof FlowError && e.code === 'invalid_input' && e.details?.errors) {
@@ -206,6 +227,7 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
         addressDraftRef={addressDraftRef}
         checkInBurstRef={checkInBurstRef}
         checkInOutcome={checkInOutcome}
+        stepNotice={stepNotice}
         onCheckInOutcomeSeen={() => setCheckInOutcome(null)}
         addressApi={addressApiRef.current}
         clientRef={clientRef}
@@ -227,7 +249,7 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
 // the early returns). Pure presentation + the existing handler wiring; no
 // control-flow changes from the original FlowRunner.
 function RunnerBody({
-  view, busy, busyMessage, busySubtitle, captureSession, options, fieldErrors, locationDraftRef, addressDraftRef, addressApi, checkInBurstRef, checkInOutcome, onCheckInOutcomeSeen,
+  view, busy, busyMessage, busySubtitle, captureSession, options, fieldErrors, locationDraftRef, addressDraftRef, addressApi, checkInBurstRef, checkInOutcome, stepNotice, onCheckInOutcomeSeen,
   clientRef, advance, fail, setView, setBusy, setBusyMessage, setBusySubtitle, setCaptureSession, onResult,
 }: {
   view: FlowRunView | null;
@@ -242,6 +264,7 @@ function RunnerBody({
   addressApi: AddressRunClient;
   checkInBurstRef: React.MutableRefObject<CheckInBurst | null>;
   checkInOutcome: CheckInOutcome | null;
+  stepNotice: { stepKey: string; text: string } | null;
   onCheckInOutcomeSeen: () => void;
   clientRef: React.MutableRefObject<ReturnType<typeof createFlowsClient>>;
   advance: (inputs?: Record<string, unknown>) => Promise<void>;
@@ -345,6 +368,7 @@ function RunnerBody({
         busy={busy}
         fieldErrors={fieldErrors}
         stepKey={stepKey}
+        notice={stepNotice?.stepKey === stepKey ? stepNotice.text : undefined}
         locationDraft={locationDraftRef.current?.stepKey === stepKey ? locationDraftRef.current.draft : undefined}
         onLocationDraft={(draft) => { locationDraftRef.current = { stepKey, draft }; }}
         addressDraft={addressDraftRef.current?.stepKey === stepKey ? addressDraftRef.current.draft : undefined}
@@ -437,6 +461,8 @@ interface SurfaceProps {
   fieldErrors: Record<string, string>;
   /** The run's current step, so per-step state never leaks into the next one. */
   stepKey: string;
+  /** Why the server refused the last check-in or door submit on this step. */
+  notice?: string;
   /** What was entered on this location step before a rejected submit. */
   locationDraft?: LocationDraft;
   onLocationDraft: (draft: LocationDraft) => void;
@@ -503,6 +529,7 @@ function Surface(props: SurfaceProps) {
       color={props.primary}
       busy={props.busy}
       api={props.addressApi}
+      notice={props.notice}
       onStartFace={(burst) => props.onStartFace(action.toolId, burst)}
     />;
   }
@@ -515,6 +542,7 @@ function Surface(props: SurfaceProps) {
       color={props.primary}
       busy={props.busy}
       api={props.addressApi}
+      notice={props.notice}
       onUpload={props.onUploadDoor}
       onSubmit={props.onSubmitForm}
     />;

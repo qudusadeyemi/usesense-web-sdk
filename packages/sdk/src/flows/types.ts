@@ -344,12 +344,15 @@ export class FlowError extends Error {
   /** Populated when code === 'invalid_input'. Mirrors the server's
    *  `details.errors` array so the SDK can highlight each offending field. */
   readonly details?: { errors?: FormFieldError[] };
-  constructor(code: FlowErrorCode, message: string, serverCode?: string, details?: { errors?: FormFieldError[] }) {
+  /** The HTTP status of the refused request, when there was one. */
+  readonly status?: number;
+  constructor(code: FlowErrorCode, message: string, serverCode?: string, details?: { errors?: FormFieldError[] }, status?: number) {
     super(message);
     this.name = 'FlowError';
     this.code = code;
     this.serverCode = serverCode;
     this.details = details;
+    this.status = status;
   }
 }
 

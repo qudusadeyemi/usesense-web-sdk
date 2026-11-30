@@ -119,13 +119,14 @@ export async function readError(res: Response): Promise<FlowError> {
   try { body = await res.json(); } catch { /* non-JSON body */ }
   const code = body.code ?? '';
   const message = body.error ?? `Request failed with status ${res.status}`;
-  if (res.status === 401 || code === 'token_expired') return new FlowError('token_expired', message, code);
-  if (res.status === 403 || code === 'forbidden') return new FlowError('token_invalid', message, code);
+  const st = res.status;
+  if (st === 401 || code === 'token_expired') return new FlowError('token_expired', message, code, undefined, st);
+  if (st === 403 || code === 'forbidden') return new FlowError('token_invalid', message, code, undefined, st);
   // 422 invalid_input — preserve details.errors so the runner can highlight
   // each offending field inline instead of failing the whole run.
-  if (code === 'invalid_input') return new FlowError('invalid_input', message, code, body.details);
-  if (res.status >= 500 || code === 'provider_unavailable' || code === 'internal') return new FlowError('provider_unavailable', message, code);
-  return new FlowError('unknown', message, code);
+  if (code === 'invalid_input') return new FlowError('invalid_input', message, code, body.details, st);
+  if (st >= 500 || code === 'provider_unavailable' || code === 'internal') return new FlowError('provider_unavailable', message, code, undefined, st);
+  return new FlowError('unknown', message, code, undefined, st);
 }
 
 export function createFlowsClient(opts: FlowsClientOptions): FlowsClient {

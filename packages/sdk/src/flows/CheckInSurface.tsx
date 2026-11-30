@@ -27,8 +27,10 @@ import { PrimaryButton, SecondaryButton, useCopy, useTheme } from './ui';
 
 type Phase = 'explain' | LocationState;
 
-export function CheckInSurface({ color, busy, api, env, onStartFace }: {
+export function CheckInSurface({ color, busy, api, env, notice, onStartFace }: {
   color: string; busy: boolean;
+  /** Why the server refused the last try on this step, shown until the next. */
+  notice?: string;
   /** Consent routes, when the caller has them; "what's collected" only where a route reads it. */
   api: (Pick<AddressRunClient, 'recordConsent'> & Partial<Pick<AddressRunClient, 'collected'>>) | null;
   env?: LocationEnv;
@@ -110,6 +112,7 @@ export function CheckInSurface({ color, busy, api, env, onStartFace }: {
           {txt(c?.subtitle, 'We read your location once, then take a selfie. It takes about 10 seconds.')}
         </p>
       </div>
+      {notice && <p role="alert" style={{ margin: 0, color: t.warning, fontFamily: t.fontBody, fontSize: 14 }}>{notice}</p>}
       <p id={noticeId} role="note" style={{ margin: 0, padding: '10px 12px', border: `1px solid ${t.border}`, borderRadius: t.radius, background: t.card, color: t.fg, fontFamily: t.fontBody, fontSize: 14 }}>
         {reviewNotice(c)}
       </p>

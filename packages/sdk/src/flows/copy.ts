@@ -142,6 +142,8 @@ export interface FlowCopy {
     documentIncomplete?: string;
     /** Body of the screen shown for a step this SDK version cannot show. */
     unsupportedStep?: string;
+    /** Shown on a check-in or door step the server refused, which can be tried again. */
+    stepRefused?: string;
   };
 
   /** Privacy / consent disclosures shown to the subject. */
