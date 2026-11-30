@@ -14,9 +14,11 @@ import {
   geolocationOptions,
   initialLocationState,
   isBetterFix,
+  isUsableAccuracy,
   isUsableFix,
   LOCATION_CAPABILITY,
   LOCATION_MAX_SAMPLE_MS,
+  LOCATION_PROMPT_WATCHDOG_MS,
   queryLocationPermission,
   sampleBestFix,
   samplingWindowMs,
@@ -317,15 +319,97 @@ describe('best-fix sampling over watchPosition', () => {
     await expect(s.promise).resolves.toMatchObject({ state: 'ready', fix: { accuracyM: 400 } });
   });
 
-  it('counts time spent before the first fix against the window', async () => {
+  it('opens the window at the first reading, so time on the permission prompt costs nothing', async () => {
     const g = fakeGeolocation();
     const s = sampleBestFix(g.geo, { maxWaitMs: 5_000 });
     vi.advanceTimersByTime(4_000); // the person reading the browser prompt
-    g.fix(6.4281, 3.4219, 50);
+    g.fix(6.4281, 3.4219, 400); // the first, coarsest reading
+    vi.advanceTimersByTime(4_000);
+    expect(g.cleared).toEqual([]); // 8 s after the call, still sampling
+    g.fix(6.4281, 3.4219, 30);
     vi.advanceTimersByTime(999);
     expect(g.cleared).toEqual([]);
     vi.advanceTimersByTime(1);
-    await expect(s.promise).resolves.toMatchObject({ state: 'ready' });
+    await expect(s.promise).resolves.toMatchObject({ state: 'ready', fix: { accuracyM: 30 } });
+    expect(g.cleared).toEqual([7]);
+  });
+
+  it('keeps sampling past any number of readings while the target is unmet and time remains', async () => {
+    const g = fakeGeolocation();
+    const s = sampleBestFix(g.geo, { accuracyTargetM: 20 });
+    for (let i = 0; i < 40; i++) {
+      g.fix(6.4281, 3.4219, 400 - i);
+      vi.advanceTimersByTime(200);
+    }
+    expect(g.cleared).toEqual([]); // 8 s in, 40 readings, target unmet
+    g.fix(6.4281, 3.4219, 18);
+    await expect(s.promise).resolves.toMatchObject({ state: 'ready', fix: { accuracyM: 18 } });
+  });
+
+  it('settles as a timeout when the browser never calls back (a prompt left unanswered)', async () => {
+    const g = fakeGeolocation();
+    const s = sampleBestFix(g.geo);
+    let settled = false;
+    void s.promise.then(() => { settled = true; });
+    await vi.advanceTimersByTimeAsync(LOCATION_PROMPT_WATCHDOG_MS - 1);
+    expect(settled).toBe(false);
+    expect(g.cleared).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(s.promise).resolves.toEqual({ state: 'timeout', fix: null });
+    expect(g.cleared).toEqual([7]);
+    expect(canRetryLocation('timeout')).toBe(true);
+  });
+
+  it('the watchdog stands down once the browser has answered', async () => {
+    expect(LOCATION_PROMPT_WATCHDOG_MS).toBe(45_000);
+    const g = fakeGeolocation();
+    const s = sampleBestFix(g.geo);
+    vi.advanceTimersByTime(44_000);
+    g.fix(6.4281, 3.4219, 60);
+    vi.advanceTimersByTime(9_999); // past the watchdog, inside the window
+    expect(g.cleared).toEqual([]);
+    vi.advanceTimersByTime(1);
+    await expect(s.promise).resolves.toMatchObject({ state: 'ready', fix: { accuracyM: 60 } });
+  });
+
+  it('settles as unavailable when watchPosition throws', async () => {
+    const cleared: number[] = [];
+    const geo = {
+      watchPosition(): number { throw new Error('blocked by the embedder'); },
+      clearWatch(id: number) { cleared.push(id); },
+    };
+    const s = sampleBestFix(geo);
+    await expect(s.promise).resolves.toEqual({ state: 'unavailable', fix: null });
+    expect(cleared).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+    s.cancel();
+  });
+
+  it('does not let a throwing clearWatch escape', async () => {
+    const geo = {
+      watchPosition(_s: PositionCallback, f?: PositionErrorCallback | null) {
+        setTimeout(() => f?.({ code: 2, message: '' } as GeolocationPositionError), 10);
+        return 4;
+      },
+      clearWatch(): void { throw new Error('gone'); },
+    };
+    const s = sampleBestFix(geo);
+    vi.advanceTimersByTime(10);
+    await expect(s.promise).resolves.toEqual({ state: 'unavailable', fix: null });
+  });
+
+  it('treats a negative accuracy as no accuracy at all', async () => {
+    const g = fakeGeolocation();
+    const s = sampleBestFix(g.geo, { accuracyTargetM: 100 });
+    g.fix(6.4281, 3.4219, -1); // would "meet" any target if it were believed
+    expect(g.cleared).toEqual([]);
+    vi.advanceTimersByTime(10_000);
+    await expect(s.promise).resolves.toEqual({ state: 'ready', fix: { lat: 6.4281, lng: 3.4219, accuracyM: undefined } });
+    expect(isUsableAccuracy(-1)).toBe(false);
+    expect(isUsableAccuracy(0)).toBe(true);
+    expect(isUsableAccuracy(Number.POSITIVE_INFINITY)).toBe(false);
+    expect('accuracy_m' in buildLocationInputs({ fix: { lat: 6.4281, lng: 3.4219, accuracyM: -5 }, descriptors: {} })).toBe(false);
+    expect(statusFor('ready', -5).text).toBe('Location found');
   });
 
   it('maps a denied permission', async () => {

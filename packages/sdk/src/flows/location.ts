@@ -26,7 +26,7 @@ export const LOCATION_MAX_SAMPLE_MS = 10_000;
 export interface PositionFix {
   lat: number;
   lng: number;
-  /** Horizontal accuracy in metres, when the browser reported a finite one. */
+  /** Horizontal accuracy in metres, when the browser reported a usable one (finite, not negative). */
   accuracyM?: number;
 }
 
@@ -120,6 +120,11 @@ export function isUsableFix(lat: number, lng: number): boolean {
   return true;
 }
 
+/** A reported accuracy is usable only when it is a finite, non-negative radius. */
+export function isUsableAccuracy(accuracyM: number | undefined | null): accuracyM is number {
+  return typeof accuracyM === 'number' && Number.isFinite(accuracyM) && accuracyM >= 0;
+}
+
 /**
  * Turn a GeolocationPositionError code into the state the screen shows:
  * 1 (PERMISSION_DENIED) is `denied`, 3 (TIMEOUT) is `timeout`, and anything
@@ -155,7 +160,7 @@ export function buildLocationInputs(input: {
   if (input.fix && isUsableFix(input.fix.lat, input.fix.lng)) {
     out.latitude = input.fix.lat;
     out.longitude = input.fix.lng;
-    if (input.fix.accuracyM !== undefined && Number.isFinite(input.fix.accuracyM)) {
+    if (isUsableAccuracy(input.fix.accuracyM)) {
       out.accuracy_m = Math.round(input.fix.accuracyM);
     }
     out.attested = false;
@@ -207,14 +212,28 @@ export type SampleResult =
   | { state: 'denied' | 'timeout' | 'unavailable'; fix: null };
 
 /**
+ * How long to wait for the browser to say anything at all after the call.
+ * Its own `timeout` option does not count time spent on the permission
+ * prompt, and some browsers (Firefox on desktop) never call back when the
+ * prompt is dismissed or left unanswered.
+ */
+export const LOCATION_PROMPT_WATCHDOG_MS = 45_000;
+
+/**
  * Take the best fix from `watchPosition` inside the sampling window.
  *
- * The window is measured from the call, so a slow answer to the browser's
- * permission prompt shortens the sampling that follows and never extends the
- * whole. It ends early when the accuracy target is reached. With no reading
- * at all the browser's own timeout (which does not count time spent on the
- * prompt) ends it. An error after a usable fix keeps the fix: a reading in
- * hand is worth more than the reason the next one failed.
+ * The window opens at the first position callback, so time spent on the
+ * browser's permission prompt never eats into the sampling that follows.
+ * Sampling then runs until the accuracy target is reached or the window
+ * closes, however many readings arrive, and the best fix goes with the
+ * accuracy actually achieved. An error after a usable fix keeps the fix: a
+ * reading in hand is worth more than the reason the next one failed.
+ *
+ * Before the first callback two things can end it. The browser's own timeout
+ * reports that no position arrived once it started looking. And if nothing
+ * is heard at all for LOCATION_PROMPT_WATCHDOG_MS (a prompt dismissed or left
+ * unanswered), a watchdog settles as `timeout`, so the caller can offer a
+ * retry. A `watchPosition` that throws settles as `unavailable`.
  *
  * `onProgress` fires each time the best fix improves, so the caller can submit
  * the best so far if the person continues before sampling ends. `cancel`
@@ -227,18 +246,22 @@ export function sampleBestFix(
 ): { promise: Promise<SampleResult>; cancel: () => void } {
   const windowMs = samplingWindowMs(opts.maxWaitMs);
   const target = opts.accuracyTargetM;
-  const startedAt = Date.now();
   let best: PositionFix | null = null;
   let done = false;
   // Held in an object because the callbacks close over it before it is set.
   const watch: { id?: number } = {};
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let windowTimer: ReturnType<typeof setTimeout> | undefined;
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
   let resolve: (r: SampleResult) => void = () => {};
 
+  const clearWatch = (id: number) => {
+    try { geolocation.clearWatch(id); } catch { /* nothing left to stop */ }
+  };
   const stop = () => {
     done = true;
-    if (timer !== undefined) clearTimeout(timer);
-    if (watch.id !== undefined) geolocation.clearWatch(watch.id);
+    if (windowTimer !== undefined) clearTimeout(windowTimer);
+    if (watchdog !== undefined) clearTimeout(watchdog);
+    if (watch.id !== undefined) clearWatch(watch.id);
   };
   const settle = (fallback: 'denied' | 'timeout' | 'unavailable') => {
     if (done) return;
@@ -248,33 +271,39 @@ export function sampleBestFix(
 
   const promise = new Promise<SampleResult>((res) => { resolve = res; });
 
-  const watchId = geolocation.watchPosition(
-    (pos) => {
-      if (done) return;
-      const { latitude, longitude, accuracy } = pos.coords;
-      if (isUsableFix(latitude, longitude)) {
-        const fix: PositionFix = { lat: latitude, lng: longitude, accuracyM: Number.isFinite(accuracy) ? accuracy : undefined };
+  // Armed before the call, so a browser that answers synchronously clears it.
+  watchdog = setTimeout(() => settle('timeout'), LOCATION_PROMPT_WATCHDOG_MS);
+
+  let watchId: number;
+  try {
+    watchId = geolocation.watchPosition(
+      (pos) => {
+        if (done) return;
+        // The browser is talking: the prompt was answered.
+        if (watchdog !== undefined) { clearTimeout(watchdog); watchdog = undefined; }
+        // The window opens here, at the first reading, and not at the call.
+        // A device that only ever reports unusable positions ends it as
+        // `unavailable`.
+        if (windowTimer === undefined) windowTimer = setTimeout(() => settle('unavailable'), windowMs);
+        const { latitude, longitude, accuracy } = pos.coords;
+        if (!isUsableFix(latitude, longitude)) return;
+        const fix: PositionFix = { lat: latitude, lng: longitude, accuracyM: isUsableAccuracy(accuracy) ? accuracy : undefined };
         if (isBetterFix(fix, best)) {
           best = fix;
           onProgress?.(fix);
         }
-        if (target !== undefined && best?.accuracyM !== undefined && best.accuracyM <= target) {
-          settle('unavailable');
-          return;
-        }
-      }
-      // Readings are arriving, so the browser's timeout will not fire again:
-      // bound the rest of the window ourselves. A device that only ever
-      // reports unusable positions ends here as `unavailable`.
-      if (timer === undefined) {
-        timer = setTimeout(() => settle('unavailable'), Math.max(0, windowMs - (Date.now() - startedAt)));
-      }
-    },
-    (err) => settle(stateForGeolocationError(err.code)),
-    geolocationOptions(opts.maxWaitMs),
-  );
+        if (target !== undefined && best?.accuracyM !== undefined && best.accuracyM <= target) settle('unavailable');
+      },
+      (err) => settle(stateForGeolocationError(err.code)),
+      geolocationOptions(opts.maxWaitMs),
+    );
+  } catch {
+    // Some embedded browsers throw instead of calling the error callback.
+    settle('unavailable');
+    return { promise, cancel: () => {} };
+  }
   // A geolocation that answered synchronously settled before the id existed.
-  if (done) geolocation.clearWatch(watchId);
+  if (done) clearWatch(watchId);
   else watch.id = watchId;
 
   return { promise, cancel: () => { if (!done) stop(); } };
@@ -290,7 +319,7 @@ export function statusFor(
     case 'acquiring':
       return { text: txt(copy?.acquiring, 'Finding your location…'), tone: 'muted' };
     case 'ready':
-      return accuracyM !== undefined && Number.isFinite(accuracyM)
+      return isUsableAccuracy(accuracyM)
         ? { text: txt(copy?.foundAccuracy, 'Location found, accurate to about {accuracy} m').replace('{accuracy}', String(Math.round(accuracyM))), tone: 'ok' }
         : { text: txt(copy?.found, 'Location found'), tone: 'ok' };
     case 'denied':
