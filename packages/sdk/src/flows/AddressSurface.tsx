@@ -201,7 +201,7 @@ export function AddressSurface({ action, color, busy, serverErrors, onSubmit, dr
       if (v) lines.push([fieldLabel(k, profile, a).replace(/ \(optional\)$/, ''), v]);
     }
     return (
-      <div aria-labelledby={titleId} style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', maxWidth: 380 }}>
+      <section aria-labelledby={titleId} style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', maxWidth: 380 }}>
         {heading(txt(a?.confirmTitle, 'Check your address'))}
         <dl style={{ margin: 0, display: 'flex', flexDirection: 'column', gap: 8, fontFamily: t.fontBody }}>
           {lines.map(([k, v]) => (
@@ -224,7 +224,7 @@ export function AddressSurface({ action, color, busy, serverErrors, onSubmit, dr
           {held ? txt(copy?.buttons?.submitting, 'Submitting…') : txt(a?.submit, 'Submit address')}
         </PrimaryButton>
         <SecondaryButton disabled={held} onClick={() => setScreen('details')}>{txt(a?.edit, 'Edit')}</SecondaryButton>
-      </div>
+      </section>
     );
   }
 

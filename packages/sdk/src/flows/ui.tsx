@@ -7,7 +7,7 @@
  * draw with exactly the same pieces as the rest of the runner.
  */
 
-import { createContext, useContext, useId, useState } from 'react';
+import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
 import { LIGHT_THEME, type FlowTheme } from './theme';
 import type { FlowCopy } from './copy';
 import type { FormField } from './types';
@@ -160,6 +160,20 @@ export function Centered({ title, subtitle, children }: { title: string; subtitl
       {children && <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: '100%' }}>{children}</div>}
     </div>
   );
+}
+
+/**
+ * An outcome screen whose heading takes focus when it appears or changes, so
+ * a screen reader reads the outcome out instead of losing its place.
+ */
+export function ResultFocus({ title, subtitle, children }: { title: string; subtitle: string; children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const h = ref.current?.querySelector<HTMLElement>('h1');
+    h?.setAttribute('tabindex', '-1');
+    h?.focus();
+  }, [title]);
+  return <div ref={ref} role="status" aria-live="polite"><Centered title={title} subtitle={subtitle}>{children}</Centered></div>;
 }
 
 export function PrimaryButton({ color, disabled, onClick, children }: { color: string; disabled?: boolean; onClick?: () => void; children: React.ReactNode }) {

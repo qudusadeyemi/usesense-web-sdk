@@ -43,7 +43,7 @@ import { DoorSurface } from './DoorSurface';
 import { DOOR_DOCUMENT_TYPE, doorPhotoLimits } from './door';
 import { buildCheckInBody, checkInOutcomeCopy, type CheckInBurst } from './check-in';
 import {
-  Centered, CopyCtx, FieldRow, primerTokens, PrimaryButton, SecondaryButton, Spinner, ThemeCtx, humanise, normaliseField, useCopy, useTheme, validateFieldValue,
+  Centered, CopyCtx, FieldRow, primerTokens, PrimaryButton, ResultFocus, SecondaryButton, Spinner, ThemeCtx, humanise, normaliseField, useCopy, useTheme, validateFieldValue,
 } from './ui';
 
 
@@ -289,12 +289,16 @@ function RunnerBody({
   if (checkInOutcome && !busy) {
     const o = checkInOutcomeCopy(checkInOutcome.result, checkInOutcome.message_key, copy?.checkIn);
     return (
-      <Frame brand={brand} onCancel={onCheckInOutcomeSeen}>
-        <div role="status" aria-live="polite">
-          <Centered title={o.title} subtitle={o.body}>
-            <PrimaryButton color={primary} onClick={onCheckInOutcomeSeen}>{txt(copy?.buttons?.continue, 'Continue')}</PrimaryButton>
-          </Centered>
-        </div>
+      // Cancel means what it means on every other screen: cancel the run.
+      // Continue is the way on.
+      <Frame brand={brand} onCancel={() => {
+        onCheckInOutcomeSeen();
+        void clientRef.current.cancel().then(setView).catch(fail);
+        options.onCancel?.();
+      }}>
+        <ResultFocus title={o.title} subtitle={o.body}>
+          <PrimaryButton color={primary} onClick={onCheckInOutcomeSeen}>{txt(copy?.buttons?.continue, 'Continue')}</PrimaryButton>
+        </ResultFocus>
       </Frame>
     );
   }

@@ -138,6 +138,7 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
   const openCamera = async () => {
     if (!mediaRef.current) { setErrorReason('unavailable'); setPhase('error'); return; }
     setPhase('opening');
+    setStatus(txt(d?.opening, 'Opening the camera…'));
     try {
       const stream = await mediaRef.current.getUserMedia(doorCameraConstraints());
       // The step left while the browser was asking: stop the stream it gave
@@ -151,6 +152,7 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
       setStatus('');
     } catch (e) {
       if (!mountedRef.current) return;
+      setStatus('');
       setErrorReason(cameraErrorReason(e));
       setPhase('error');
     }
@@ -277,7 +279,7 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
   const held = busy || phase === 'submitting';
 
   return (
-    <div aria-labelledby={titleId} style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', maxWidth: 420 }}>
+    <section aria-labelledby={titleId} style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', maxWidth: 420 }}>
       <div>
         <h1 id={titleId} ref={headingRef} tabIndex={-1} style={{ fontSize: 24, fontWeight: 700, margin: 0, color: t.fg, fontFamily: t.fontDisplay, outline: 'none' }}>
           {txt(d?.title, 'Show us your front door')}
@@ -348,6 +350,6 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
       )}
 
       <div role="status" aria-live="polite" style={{ color: t.muted, fontFamily: t.fontBody, fontSize: 13 }}>{status}</div>
-    </div>
+    </section>
   );
 }

@@ -22,7 +22,7 @@ import { buildCheckInBody, checkInOutcomeCopy, type CheckInBurst } from './check
 import { mergeCopy, txt, type FlowCopy } from './copy';
 import { injectBrandFonts, useFlowTheme, type FlowAppearance } from './theme';
 import { FlowError } from './types';
-import { Centered, CopyCtx, PrimaryButton, Spinner, ThemeCtx, primerTokens } from './ui';
+import { CopyCtx, PrimaryButton, ResultFocus, Spinner, ThemeCtx, primerTokens } from './ui';
 import { apiV1Base } from '../utils/api-base';
 
 /** Options for `flows.checkIn`. */
@@ -251,11 +251,4 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
 /** The environment the init-session named, when it named a known one. */
 export function sessionEnvironment(v: unknown): Environment | undefined {
   return v === 'sandbox' || v === 'production' ? v : undefined;
-}
-
-/** An end screen whose heading takes focus, so the outcome is read out. */
-function ResultFocus({ title, subtitle, children }: { title: string; subtitle: string; children: React.ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => { ref.current?.querySelector<HTMLElement>('h1')?.setAttribute('tabindex', '-1'); ref.current?.querySelector<HTMLElement>('h1')?.focus(); }, [title]);
-  return <div ref={ref} role="status" aria-live="polite"><Centered title={title} subtitle={subtitle}>{children}</Centered></div>;
 }

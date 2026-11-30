@@ -116,7 +116,7 @@ export function CheckInSurface({ color, busy, api, env, notice, onStartFace }: {
     : { text: `${statusFor(phase, undefined, copy?.location).text.replace(/ You can still continue without it\.$/, '')} ${txt(c?.noLocation, 'Without your location, this check-in may not count.')}`, tone: t.warning };
 
   return (
-    <div aria-labelledby={titleId} style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', maxWidth: 380 }}>
+    <section aria-labelledby={titleId} style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', maxWidth: 380 }}>
       <div>
         <h1 id={titleId} ref={headingRef} tabIndex={-1} style={{ fontSize: 24, fontWeight: 700, margin: 0, color: t.fg, fontFamily: t.fontDisplay, outline: 'none' }}>
           {txt(c?.title, 'Check in at your address')}
@@ -146,6 +146,6 @@ export function CheckInSurface({ color, busy, api, env, notice, onStartFace }: {
           {canRetryLocation(phase) && <SecondaryButton disabled={busy} onClick={() => void locate()}>{txt(copy?.location?.retry, txt(copy?.buttons?.tryAgain, 'Try again'))}</SecondaryButton>}
         </>
       )}
-    </div>
+    </section>
   );
 }

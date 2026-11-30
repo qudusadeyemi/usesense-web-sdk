@@ -98,7 +98,7 @@ export interface FlowCopy {
     shutter?: string; takeAnother?: string; retake?: string; usePhotos?: string;
     cameraBlocked?: string; cameraFailed?: string; uploading?: string; uploadFailed?: string;
     accuracy?: string; noLocation?: string; photoCount?: string; photoAlt?: string; skip?: string;
-    locationAsk?: string; finishingLocation?: string;
+    locationAsk?: string; finishingLocation?: string; opening?: string;
   };
 
   /**
