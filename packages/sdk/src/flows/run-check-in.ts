@@ -14,7 +14,8 @@ import { FlowError } from './types';
  * link (by default the page's own address, from which it is removed at once),
  * swaps it for a token held in memory only, takes the location reading and
  * the selfie, and submits the check-in. Resolves when the person taps Done on
- * the result; rejects with a FlowError when the link is invalid or expired
+ * the result, with `{received, messageKey}` only: a browser check-in is
+ * reviewed before it counts, so your backend reads the outcome; rejects with a FlowError when the link is invalid or expired
  * (`token_invalid`), on cancel (`cancelled`), or on a transport fault.
  *
  * A check-in from a browser is reviewed by a person before it counts (no web

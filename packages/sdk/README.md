@@ -126,9 +126,12 @@ Without `camera`, the face capture cannot run, and the runner does not declare `
 ```typescript
 import { flows } from '@usesense/web-sdk';
 
-const result = await flows.checkIn({ displayName: 'Your bank' });
-// { result: 'counted' | 'not_at_place' | 'face_failed' | ..., unitDate, messageKey }
+const { received, messageKey } = await flows.checkIn({ displayName: 'Your bank' });
+// received: true when the server took the check-in in (a person reviews it)
+// messageKey: the server's wording key, e.g. 'check_in.recorded'
 ```
+
+It resolves with `received` and `messageKey` only, never with whether the check-in counted: a check-in made in a browser is reviewed by a person before it counts, so read the outcome on your backend (the window's webhooks and routes), not from the page.
 
 It reads the one-time `code` from the page's address and removes it from the address bar and the history at once, swaps it for a short-lived token that it keeps in memory only (never in the URL or browser storage, so a reload needs a fresh link), and runs the check-in. It rejects with `token_invalid` when the code was used, revoked or has expired. Pass `link` to give it the link yourself instead of the page's address.
 

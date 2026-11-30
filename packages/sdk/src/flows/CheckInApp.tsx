@@ -48,13 +48,26 @@ export interface CheckInLinkOptions {
   onCancel?: () => void;
 }
 
-/** What `flows.checkIn` resolves with, once the person taps Done. */
+/**
+ * What `flows.checkIn` resolves with, once the person taps Done. Deliberately
+ * not the server's raw result: a browser check-in is reviewed by a person
+ * before it counts (SDK-44), so whether it counted is for your backend to
+ * read from the window, never for the page to decide on.
+ */
 export interface CheckInLinkResult {
-  /** The server's result: `counted`, `not_at_place`, `face_failed` ... */
+  /**
+   * True when the server took the check-in in (it will be reviewed); false
+   * when it was turned away (not at the address, outside the check-in time,
+   * the selfie not matched, or the check already finished).
+   */
+  received: boolean;
+  /** The server's wording key (`check_in.recorded`, `check_in.not_at_place` ...). */
+  messageKey: string;
+}
+
+/** What the page holds about the answer, for its own end screen. */
+interface CheckInAnswerShown {
   result: string;
-  /** The date the check-in counted for, when it did. */
-  unitDate: string | null;
-  /** The server's wording key (`check_in.counted` ...). */
   messageKey: string;
 }
 
@@ -63,7 +76,7 @@ type Phase =
   | { kind: 'check_in' }
   | { kind: 'face'; session: CaptureSessionData; burst: CheckInBurst }
   | { kind: 'submitting' }
-  | { kind: 'done'; result: CheckInLinkResult }
+  | { kind: 'done'; result: CheckInAnswerShown }
   | { kind: 'failed'; error: FlowError };
 
 export function CheckInApp({ options, onResult, onError, client }: {
@@ -141,11 +154,11 @@ export function CheckInApp({ options, onResult, onError, client }: {
     setPhase({ kind: 'submitting' });
     try {
       const r = await clientRef.current.submitCheckIn(token, buildCheckInBody(burst, sessionId));
-      setPhase({ kind: 'done', result: { result: r.result, unitDate: r.unit_date ?? null, messageKey: r.message_key } });
+      setPhase({ kind: 'done', result: { result: r.result, messageKey: r.message_key } });
     } catch (e) {
       const err = e instanceof FlowError ? e : new FlowError('unknown', String(e));
       if (err.serverCode === 'window_ended') {
-        setPhase({ kind: 'done', result: { result: 'window_ended', unitDate: null, messageKey: 'check_in.window_ended' } });
+        setPhase({ kind: 'done', result: { result: 'window_ended', messageKey: 'check_in.window_ended' } });
       } else {
         setPhase({ kind: 'failed', error: err });
       }
@@ -198,7 +211,7 @@ export function CheckInApp({ options, onResult, onError, client }: {
     const o = checkInOutcomeCopy(phase.result.result, phase.result.messageKey, c);
     body = (
       <ResultFocus title={o.title} subtitle={o.body}>
-        <PrimaryButton color={theme.primary} onClick={() => onResult(phase.result)}>{txt(copy?.buttons?.done, 'Done')}</PrimaryButton>
+        <PrimaryButton color={theme.primary} onClick={() => onResult({ received: o.tone === 'ok', messageKey: phase.result.messageKey })}>{txt(copy?.buttons?.done, 'Done')}</PrimaryButton>
       </ResultFocus>
     );
   } else {

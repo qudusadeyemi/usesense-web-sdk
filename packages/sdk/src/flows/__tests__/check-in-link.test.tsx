@@ -166,7 +166,9 @@ describe('the check-in opened from a link', () => {
     expect(stored.join('')).not.toContain(TOKEN);
     expect(document.cookie).not.toContain(TOKEN);
     await click('Done');
-    expect(onResult).toHaveBeenCalledWith({ result: 'counted', unitDate: '2026-12-02', messageKey: 'check_in.counted' });
+    // Only the wording key and whether it was received: never the raw result.
+    expect(onResult).toHaveBeenCalledWith({ received: true, messageKey: 'check_in.counted' });
+    expect(Object.keys(onResult.mock.calls[0][0]).sort()).toEqual(['messageKey', 'received']);
   });
 
   it('says the link has expired when the code is refused', async () => {
@@ -196,6 +198,21 @@ describe('the check-in opened from a link', () => {
     await flush();
     expect(calls).toEqual([]);
     expect(host.textContent).toMatch(/expired or was already used/);
+  });
+
+  it('resolves a turned-away check-in as not received, with the wording key only', async () => {
+    fakeServer({ '/check-ins': new Response(JSON.stringify({ result: 'not_at_place', message_key: 'check_in.not_at_place' }), { status: 200 }) });
+    const onResult = vi.fn();
+    await act(async () => { root.render(<CheckInApp options={{ apiBaseUrl: 'https://api.example' }} onResult={onResult} onError={() => {}} />); });
+    await flush();
+    await click('Start check-in');
+    await flush();
+    await click('Continue to selfie');
+    await flush();
+    await click('engine sess_1');
+    await flush();
+    await click('Done');
+    expect(onResult).toHaveBeenCalledWith({ received: false, messageKey: 'check_in.not_at_place' });
   });
 
   it('runs the selfie in the environment the init-session names (a sandbox link stays in sandbox)', async () => {
