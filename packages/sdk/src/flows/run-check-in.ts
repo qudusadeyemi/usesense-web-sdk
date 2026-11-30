@@ -6,6 +6,7 @@
 import React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { CheckInApp, type CheckInLinkOptions, type CheckInLinkResult } from './CheckInApp';
+import { takePromptLink } from './address-token';
 import { FlowError } from './types';
 
 /**
@@ -22,6 +23,9 @@ import { FlowError } from './types';
  * attestation): the screens say so at the start and at the end.
  */
 export function checkIn(options: CheckInLinkOptions = {}): Promise<CheckInLinkResult> {
+  // The code leaves the address bar now, synchronously, before anything is
+  // mounted or painted.
+  const promptLink = takePromptLink(options.link);
   return new Promise<CheckInLinkResult>((resolve, reject) => {
     let root: Root | null = null;
     let ownsContainer = false;
@@ -39,6 +43,7 @@ export function checkIn(options: CheckInLinkOptions = {}): Promise<CheckInLinkRe
     root = createRoot(container);
     root.render(React.createElement(CheckInApp, {
       options,
+      promptLink,
       onResult: (r: CheckInLinkResult) => { cleanup(); resolve(r); },
       onError: (e: FlowError) => { cleanup(); reject(e); },
     }));

@@ -114,9 +114,10 @@ describe('the check-in opened from a link', () => {
   const click = (label: string) => act(async () => { [...host.querySelectorAll('button')].find((b) => b.textContent?.startsWith(label))!.click(); });
 
   function fakeServer(over: Record<string, Response> = {}) {
-    const calls: { url: string; headers: Record<string, string>; body: Record<string, unknown> }[] = [];
+    // `at`: the address bar at the moment each request was made.
+    const calls: { url: string; headers: Record<string, string>; body: Record<string, unknown>; at: string }[] = [];
     const fetcher = vi.fn(async (url: string, init: RequestInit) => {
-      calls.push({ url, headers: init.headers as Record<string, string>, body: JSON.parse(init.body as string) });
+      calls.push({ url, headers: init.headers as Record<string, string>, body: JSON.parse(init.body as string), at: window.location.href });
       for (const [k, r] of Object.entries(over)) if (url.endsWith(k)) return r;
       if (url.endsWith('/tokens/exchange')) return new Response(JSON.stringify({ token: TOKEN, window_id: 'win_1' }), { status: 200 });
       if (url.endsWith('/check-ins/init-session')) return new Response(JSON.stringify({ session_id: 'sess_1', session_token: 'st', nonce: 'n', policy: {}, upload: {}, geometric_coherence: null }), { status: 200 });
@@ -133,7 +134,11 @@ describe('the check-in opened from a link', () => {
     const calls = fakeServer();
     const onResult = vi.fn();
     await act(async () => { root.render(<CheckInApp options={{ apiBaseUrl: 'https://api.example' }} onResult={onResult} onError={() => {}} />); });
-    expect(window.location.href).not.toContain('xc_secret');
+    // The order, proved: the address bar as it was when the exchange was sent
+    // already had no code, so it was scrubbed before the exchange, not after.
+    expect(calls[0].url).toMatch(/\/tokens\/exchange$/);
+    expect(calls[0].at).not.toContain('xc_secret');
+    expect(calls[0].body.code).toBe('xc_secret');
     expect(window.location.search).toBe('?n=nt_1&a=check_in&w=win_1');
     await flush();
     expect(host.querySelector('[role="note"]')?.textContent).toMatch(/reviewed by a person/);
@@ -226,6 +231,34 @@ describe('the check-in opened from a link', () => {
     await flush();
     expect(engineEnv.length).toBeGreaterThan(0);
     expect(new Set(engineEnv)).toEqual(new Set(['sandbox']));
+  });
+
+  it('flows.checkIn takes the code out of the address bar before it mounts anything', async () => {
+    fakeServer();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const p = flows.checkIn({ apiBaseUrl: 'https://api.example', container });
+    // Synchronously: nothing rendered, nothing painted, and the code is gone.
+    expect(container.childElementCount).toBe(0);
+    expect(window.location.href).not.toContain('xc_secret');
+    p.catch(() => {});
+    await flush();
+    container.remove();
+  });
+
+  it('takes the code out when the link given is the page\'s own address', async () => {
+    fakeServer();
+    const here = window.location.href;
+    expect(here).toContain('xc_secret');
+    await act(async () => { root.render(<CheckInApp options={{ apiBaseUrl: 'https://api.example', link: here }} onResult={() => {}} onError={() => {}} />); });
+    expect(window.location.href).not.toContain('xc_secret');
+  });
+
+  it('leaves the address bar alone when the link given is another one', async () => {
+    const calls = fakeServer();
+    await act(async () => { root.render(<CheckInApp options={{ apiBaseUrl: 'https://api.example', link: 'https://bank.example/p#w=win_1&code=xc_other' }} onResult={() => {}} onError={() => {}} />); });
+    expect(window.location.href).toContain('xc_secret');
+    expect(calls[0].body.code).toBe('xc_other');
   });
 
   it('is reachable as flows.checkIn', () => {

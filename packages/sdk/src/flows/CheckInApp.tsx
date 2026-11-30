@@ -16,7 +16,7 @@ import { useEffect, useRef, useState } from 'react';
 import { PrimerFrame } from '../components/FacePrimer';
 import { VerificationCaptureEngine } from '../components/VerificationCaptureEngine';
 import type { CaptureSessionData, Environment } from '../types';
-import { createAddressTokenClient, newWebBinding, parsePromptLink, scrubCodeFromLocation, type AddressToken, type AddressTokenClient } from './address-token';
+import { createAddressTokenClient, newWebBinding, takePromptLink, type AddressToken, type AddressTokenClient, type PromptLink } from './address-token';
 import { CheckInSurface } from './CheckInSurface';
 import { buildCheckInBody, checkInOutcomeCopy, type CheckInBurst } from './check-in';
 import { mergeCopy, txt, type FlowCopy } from './copy';
@@ -29,7 +29,9 @@ import { apiV1Base } from '../utils/api-base';
 export interface CheckInLinkOptions {
   /**
    * The prompt link the page was opened with. Default: the page's own
-   * address, from which the exchange code is then removed at once.
+   * address. When it is the page's own address (left out, or equal to
+   * `location.href`), the exchange code is removed from the address bar at
+   * once, before anything is painted.
    */
   link?: string;
   /** Override the API base URL. Default: https://api.usesense.ai */
@@ -79,12 +81,14 @@ type Phase =
   | { kind: 'done'; result: CheckInAnswerShown }
   | { kind: 'failed'; error: FlowError };
 
-export function CheckInApp({ options, onResult, onError, client }: {
+export function CheckInApp({ options, onResult, onError, client, promptLink }: {
   options: CheckInLinkOptions;
   onResult: (r: CheckInLinkResult) => void;
   onError: (e: FlowError) => void;
   /** For tests. */
   client?: AddressTokenClient;
+  /** The link as `flows.checkIn` already read it (and scrubbed) before mounting. */
+  promptLink?: PromptLink;
 }) {
   const theme = useFlowTheme(options.appearance);
   useEffect(() => { injectBrandFonts(options.appearance); }, [options.appearance?.typography?.fontCss]);
@@ -97,14 +101,14 @@ export function CheckInApp({ options, onResult, onError, client }: {
   // The exchange's binding for this page, in memory beside the token.
   const bindingRef = useRef<string>(newWebBinding());
   const [phase, setPhase] = useState<Phase>({ kind: 'opening' });
+  // Read during the first render, before anything is painted, and the code
+  // taken out of the address bar then (flows.checkIn does it before
+  // mounting): never left showing while the page draws.
+  const [link] = useState<PromptLink>(() => promptLink ?? takePromptLink(options.link));
 
   useEffect(() => {
     if (startedRef.current) return;
     startedRef.current = true;
-    const fromPage = options.link === undefined && typeof window !== 'undefined';
-    const link = parsePromptLink(options.link ?? (fromPage ? window.location.href : ''));
-    // Out of the address bar before anything else, whatever happens next.
-    if (fromPage) scrubCodeFromLocation();
     if (!link.code) {
       setPhase({ kind: 'failed', error: new FlowError('token_invalid', 'The link has no code', 'code_invalid') });
       return;
@@ -121,7 +125,7 @@ export function CheckInApp({ options, onResult, onError, client }: {
       },
       (e) => setPhase({ kind: 'failed', error: e instanceof FlowError ? e : new FlowError('unknown', String(e)) }),
     );
-  }, [options.link]);
+  }, [link]);
 
   const startFace = async (burst: CheckInBurst) => {
     const token = tokenRef.current;

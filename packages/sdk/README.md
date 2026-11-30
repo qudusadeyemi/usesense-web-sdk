@@ -121,7 +121,13 @@ Each one explains itself, and records the person's consent for its purpose, befo
 
 Without `camera`, the face capture cannot run, and the runner does not declare `check_in_v1` or `door_photo_v1`, so the server sends their fallback. Without `geolocation`, location steps continue without coordinates. Serve both pages over https.
 
-**7. A check-in from a prompt link.** When a check-in is due, the server sends your backend the `address.capture_prompt_due` webhook with a deep link (`usesense-address://prompt?n=...&a=check_in&w=...&code=...`). To let the person check in from a browser, put the same parameters on a page of yours and call:
+**7. A check-in from a prompt link.** When a check-in is due, the server sends your backend the `address.capture_prompt_due` webhook with a deep link (`usesense-address://prompt?n=...&a=check_in&w=...&code=...`). To let the person check in from a browser, send them to a page of yours with the same parameters in the fragment, after `#`, not in the query:
+
+```
+https://your-site.example/check-in#n=...&a=check_in&w=...&code=...
+```
+
+A fragment never leaves the browser, so the one-time code is not written to your server's or a proxy's access logs and is not sent in a `Referer` header. The query form (`?code=`) also works, but avoid it. Then call, on that page:
 
 ```typescript
 import { flows } from '@usesense/web-sdk';
@@ -133,7 +139,7 @@ const { received, messageKey } = await flows.checkIn({ displayName: 'Your bank' 
 
 It resolves with `received` and `messageKey` only, never with whether the check-in counted: a check-in made in a browser is reviewed by a person before it counts, so read the outcome on your backend (the window's webhooks and routes), not from the page.
 
-It reads the one-time `code` from the page's address and removes it from the address bar and the history at once, swaps it for a short-lived token that it keeps in memory only (never in the URL or browser storage, so a reload needs a fresh link), and runs the check-in. It rejects with `token_invalid` when the code was used, revoked or has expired. Pass `link` to give it the link yourself instead of the page's address.
+It reads the one-time `code` from the page's address and removes it from the address bar and the history at once, before anything is drawn, swaps it for a short-lived token that it keeps in memory only (never in the URL or browser storage, so a reload needs a fresh link), and runs the check-in. It rejects with `token_invalid` when the code was used, revoked or has expired. Pass `link` to give it the link yourself instead of the page's address; when that is the page's own address (`location.href`), the code is removed from the address bar just the same.
 
 ## Keep your API key off the device
 

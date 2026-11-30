@@ -82,6 +82,36 @@ export function scrubCodeFromLocation(win: Pick<Window, 'location' | 'history'> 
   } catch { /* a sandboxed frame may refuse; the code is single use anyway */ }
 }
 
+// The last link taken from the page, kept for one repeat read: React's
+// Strict Mode renders twice on mount, and the second read would otherwise
+// see the address bar already scrubbed.
+let lastTaken: { scrubbedHref: string; link: PromptLink } | null = null;
+
+/**
+ * Read the prompt link and, when it is the page's own address (no `link`
+ * given, or `link` equal to the address bar), take the code out of the
+ * address bar at once. Synchronous, so a caller can do it before anything
+ * is painted.
+ */
+export function takePromptLink(
+  link: string | undefined,
+  win: Pick<Window, 'location' | 'history'> | undefined = typeof window === 'undefined' ? undefined : window,
+): PromptLink {
+  const href = win?.location.href;
+  const fromPage = link === undefined || (href !== undefined && link === href);
+  if (fromPage && href !== undefined && lastTaken && lastTaken.scrubbedHref === href && !parsePromptLink(href).code) {
+    const again = lastTaken.link;
+    lastTaken = null;
+    return again;
+  }
+  const parsed = parsePromptLink(link ?? href ?? '');
+  if (fromPage && win) {
+    scrubCodeFromLocation(win);
+    lastTaken = parsed.code ? { scrubbedHref: win.location.href, link: parsed } : null;
+  }
+  return parsed;
+}
+
 /** What the exchange returns (contract). The token stays in memory. */
 export interface AddressToken {
   token: string;
