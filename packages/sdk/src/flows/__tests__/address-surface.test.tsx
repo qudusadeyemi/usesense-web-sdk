@@ -97,6 +97,30 @@ describe('address screens', () => {
     expect([...(byLabel('LGA') as unknown as HTMLSelectElement).options].map((o) => o.textContent)).toEqual(['LGA…', 'Ikeja', 'Eti-Osa']);
   });
 
+  it('offers Try again when the country\'s list fails to load, and loads it again', async () => {
+    const api = fakeApi();
+    let fails = 1;
+    const real = api.profile;
+    api.profile = vi.fn(async (c: string) => { if (fails-- > 0) throw new Error('503'); return real(c); });
+    await act(async () => { root.render(<AddressSurface action={ACTION} color="#123456" busy={false} serverErrors={{}} onSubmit={() => {}} api={api} />); });
+    await flush();
+    expect(host.textContent).toMatch(/could not be loaded/);
+    expect(byLabel('State')).toBeUndefined();
+    await click('Try again');
+    await flush();
+    expect(api.profile).toHaveBeenCalledTimes(2);
+    expect(byLabel('State')).toBeDefined();
+    expect(host.textContent).not.toMatch(/could not be loaded/);
+  });
+
+  it('shows the server\'s region error even when no picker is shown', async () => {
+    const api = fakeApi();
+    api.profile = vi.fn(async () => { throw new Error('503'); });
+    await act(async () => { root.render(<AddressSurface action={ACTION} color="#123456" busy={false} serverErrors={{ region_ids: 'Pick your region from the list.' }} onSubmit={() => {}} api={api} />); });
+    await flush();
+    expect([...host.querySelectorAll('[role="alert"]')].map((e) => e.textContent)).toContain('Pick your region from the list.');
+  });
+
   it('narrows a list by name, and asks the server (aliases) when nothing matches', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const { api } = await mount();

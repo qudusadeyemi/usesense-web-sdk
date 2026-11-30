@@ -96,6 +96,8 @@ export function AddressSurface({ action, color, busy, serverErrors, onSubmit, dr
   const [clientErrors, setClientErrors] = useState<Record<string, string>>({});
   const [profile, setProfile] = useState<AddressProfile | null>(null);
   const [profileState, setProfileState] = useState<'idle' | 'loading' | 'ready' | 'failed'>('idle');
+  // Bumped by "Try again" after a failed profile load, to load it again.
+  const [profileAttempt, setProfileAttempt] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -116,7 +118,7 @@ export function AddressSurface({ action, color, busy, serverErrors, onSubmit, dr
       () => { if (!cancelled) { setProfile(null); setProfileState('failed'); } },
     );
     return () => { cancelled = true; };
-  }, [api, d.country]);
+  }, [api, d.country, profileAttempt]);
 
   useEffect(() => { headingRef.current?.focus(); }, [screen]);
   useEffect(() => {
@@ -273,6 +275,11 @@ export function AddressSurface({ action, color, busy, serverErrors, onSubmit, dr
           : profileState === 'failed' ? txt(a?.regionUnavailable, 'The list for this country could not be loaded. Try again in a moment.')
           : ''}
       </div>
+      {profileState === 'failed' && (
+        <SecondaryButton disabled={held} onClick={() => setProfileAttempt((n) => n + 1)}>{txt(copy?.buttons?.tryAgain, 'Try again')}</SecondaryButton>
+      )}
+      {/* No pickers to hang it on (the list did not load): the region error stands alone. */}
+      {levels.length === 0 && errorLine('region_ids')}
 
       {levels.map((l, i) => (
         <RegionPicker
