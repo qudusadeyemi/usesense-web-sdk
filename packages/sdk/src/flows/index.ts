@@ -26,10 +26,12 @@ export {
   collectDeviceBinding, deviceBindingFrom, waitForForeground, deviceSignalsNeedsReload,
   DEVICE_SIGNALS_CAPABILITY, FLOW_RUNNER_CAPABILITIES,
 } from './device-signals';
+export { LOCATION_CAPABILITY } from './location';
 export type { DeviceBinding, ForegroundEnv } from './device-signals';
 export type {
   CameraFacing,
   CaptureHints,
+  CaptureRung,
   FlowErrorCode,
   FlowOutcome,
   FlowRunResult,

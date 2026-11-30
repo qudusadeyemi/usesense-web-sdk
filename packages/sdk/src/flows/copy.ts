@@ -33,6 +33,21 @@ export interface FlowCopy {
   /** Face capture primer. */
   face?: { title?: string; body?: string; start?: string };
 
+  /**
+   * Location capture (the "here now" reading). `title` and `subtitle` head the
+   * screen and explain the request before the browser asks; `allow` starts
+   * it, `skip` continues without a location, `retry` asks again. The rest is
+   * the status line for each state. `{accuracy}` in `foundAccuracy` is the
+   * accuracy achieved, in whole metres.
+   */
+  location?: {
+    title?: string; subtitle?: string;
+    allow?: string; skip?: string; retry?: string;
+    acquiring?: string; found?: string; foundAccuracy?: string;
+    denied?: string; timeout?: string; unavailable?: string;
+    unsupported?: string; insecure?: string;
+  };
+
   /** Document capture surfaces. */
   document?: {
     selectTitle?: string; selectBody?: string;
@@ -107,6 +122,7 @@ export function mergeCopy(high: FlowCopy | undefined, low: FlowCopy | undefined)
     buttons: mergeGroup(high.buttons, low.buttons),
     loading: mergeGroup(high.loading, low.loading),
     face: mergeGroup(high.face, low.face),
+    location: mergeGroup(high.location, low.location),
     document: mergeGroup(high.document, low.document),
     form: mergeGroup(high.form, low.form),
     idNumber: mergeGroup(high.idNumber, low.idNumber),

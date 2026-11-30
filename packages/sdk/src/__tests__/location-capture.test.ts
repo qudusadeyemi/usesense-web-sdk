@@ -1,0 +1,390 @@
+/**
+ * Tests for the `location` capture kind (the "here now" reading).
+ *
+ * These guard a frozen wire contract that every client implements
+ * independently, so they assert the exact payload and not "something
+ * reasonable". The rule that matters most is that no failure path ends the
+ * step: a denied permission still submits and still advances.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  buildLocationInputs,
+  canRetryLocation,
+  geolocationOptions,
+  initialLocationState,
+  isBetterFix,
+  isUsableFix,
+  LOCATION_MAX_SAMPLE_MS,
+  queryLocationPermission,
+  sampleBestFix,
+  samplingWindowMs,
+  stateForGeolocationError,
+  statusFor,
+  type LocationState,
+} from '../flows/location';
+import { mergeCopy } from '../flows/copy';
+
+const LAGOS = { lat: 6.4281, lng: 3.4219, accuracyM: 24 };
+const DESCRIPTORS = { street_name: 'Adeola Odeku Street', locality: 'Victoria Island' };
+
+describe('usable fix', () => {
+  it('accepts a normal coordinate', () => {
+    expect(isUsableFix(6.4281, 3.4219)).toBe(true);
+  });
+
+  it('rejects null island', () => {
+    // The device failed and reported zeroes. Submitting it would mint a Place
+    // in the Gulf of Guinea inside a registry shared across every customer.
+    expect(isUsableFix(0, 0)).toBe(false);
+  });
+
+  it('rejects out-of-range coordinates', () => {
+    expect(isUsableFix(91, 3)).toBe(false);
+    expect(isUsableFix(6, 181)).toBe(false);
+  });
+
+  it('rejects NaN, which is what a broken sensor produces', () => {
+    expect(isUsableFix(Number.NaN, 3.4219)).toBe(false);
+  });
+});
+
+describe('submit payload (frozen wire shape)', () => {
+  it('sends the coordinate, its accuracy, and the requested rung', () => {
+    const out = buildLocationInputs({ fix: LAGOS, descriptors: DESCRIPTORS, requestedRung: 'at_the_door' });
+    expect(out).toEqual({
+      street_name: 'Adeola Odeku Street',
+      locality: 'Victoria Island',
+      latitude: 6.4281,
+      longitude: 3.4219,
+      accuracy_m: 24,
+      attested: false,
+      rung: 'at_the_door',
+    });
+  });
+
+  it('sends exactly these keys for a bare here-now reading, and no timestamp', () => {
+    const out = buildLocationInputs({ fix: LAGOS, descriptors: {} });
+    expect(Object.keys(out).sort()).toEqual(['accuracy_m', 'attested', 'latitude', 'longitude', 'rung']);
+  });
+
+  it('sends coordinates as decimal degrees, unrounded', () => {
+    const out = buildLocationInputs({ fix: { lat: 6.428123456, lng: 3.421987654, accuracyM: 8 }, descriptors: {} });
+    expect(out.latitude).toBe(6.428123456);
+    expect(out.longitude).toBe(3.421987654);
+  });
+
+  it('always reports attested false, because the web has no attestation', () => {
+    // Saying so plainly beats omitting it: the server records a weaker
+    // evidence class and does not have to infer one from the platform.
+    const out = buildLocationInputs({ fix: LAGOS, descriptors: {}, requestedRung: 'at_the_door' });
+    expect(out.attested).toBe(false);
+  });
+
+  it('rounds accuracy to whole metres', () => {
+    const out = buildLocationInputs({ fix: { ...LAGOS, accuracyM: 23.7419 }, descriptors: {} });
+    expect(out.accuracy_m).toBe(24);
+  });
+
+  it('omits accuracy when the browser did not report one', () => {
+    const out = buildLocationInputs({ fix: { lat: 6.4281, lng: 3.4219 }, descriptors: {} });
+    expect('accuracy_m' in out).toBe(false);
+  });
+
+  it('defaults the rung when the step did not name one', () => {
+    const out = buildLocationInputs({ fix: LAGOS, descriptors: {} });
+    expect(out.rung).toBe('at_the_door');
+  });
+
+  it('carries a frontage document id through untouched when one is supplied', () => {
+    const out = buildLocationInputs({ fix: LAGOS, descriptors: { frontage_document_id: 'doc_1' } });
+    expect(out.frontage_document_id).toBe('doc_1');
+    expect(out.rung).toBe('at_the_door');
+  });
+});
+
+describe('no position is not a failure', () => {
+  it('submits the descriptors alone, at a lower rung', () => {
+    // A denied permission must never end the step.
+    const out = buildLocationInputs({ fix: null, descriptors: DESCRIPTORS, requestedRung: 'at_the_door' });
+    expect(out).toEqual({
+      street_name: 'Adeola Odeku Street',
+      locality: 'Victoria Island',
+      rung: 'spoken_description',
+    });
+  });
+
+  it('sends no coordinates at all, never zeroes, and no attested flag', () => {
+    const out = buildLocationInputs({ fix: null, descriptors: {} });
+    expect(out).toEqual({ rung: 'spoken_description' });
+  });
+
+  it('drops the rung even when a usable-looking fix is actually null island', () => {
+    const out = buildLocationInputs({ fix: { lat: 0, lng: 0 }, descriptors: {}, requestedRung: 'at_the_door' });
+    expect(out.rung).toBe('spoken_description');
+    expect('latitude' in out).toBe(false);
+  });
+
+  it('never claims a rung higher than it performed', () => {
+    const out = buildLocationInputs({ fix: null, descriptors: {}, requestedRung: 'agent_visit' });
+    expect(out.rung).toBe('spoken_description');
+  });
+});
+
+describe('permission and error state mapping', () => {
+  it('maps each GeolocationPositionError code to its own state', () => {
+    expect(stateForGeolocationError(1)).toBe('denied'); // PERMISSION_DENIED
+    expect(stateForGeolocationError(2)).toBe('unavailable'); // POSITION_UNAVAILABLE
+    expect(stateForGeolocationError(3)).toBe('timeout'); // TIMEOUT
+    expect(stateForGeolocationError(99)).toBe('unavailable');
+  });
+
+  const geolocation = { watchPosition: () => 1, clearWatch: () => {} };
+
+  it('opens on the explanation when the browser can ask', () => {
+    expect(initialLocationState({ geolocation, secureContext: true })).toBe('explain');
+    // Very old browsers do not report isSecureContext: let them try.
+    expect(initialLocationState({ geolocation, secureContext: undefined })).toBe('explain');
+  });
+
+  it('reports an insecure page before anything else', () => {
+    // Some browsers keep navigator.geolocation on http and fail only when called.
+    expect(initialLocationState({ geolocation, secureContext: false })).toBe('insecure');
+    expect(initialLocationState({ geolocation: null, secureContext: false })).toBe('insecure');
+  });
+
+  it('reports a browser with no Geolocation API', () => {
+    expect(initialLocationState({ geolocation: null, secureContext: true })).toBe('unsupported');
+  });
+
+  it('reads the permission the browser already holds, and never throws', async () => {
+    const perms = (state: string) => ({ permissions: { query: async () => ({ state }) } });
+    expect(await queryLocationPermission(perms('granted'))).toBe('granted');
+    expect(await queryLocationPermission(perms('denied'))).toBe('denied');
+    expect(await queryLocationPermission(perms('prompt'))).toBe('prompt');
+    expect(await queryLocationPermission(perms('something_new'))).toBeUndefined();
+    expect(await queryLocationPermission({ permissions: null })).toBeUndefined();
+    expect(await queryLocationPermission({ permissions: { query: async () => { throw new TypeError('unknown name'); } } })).toBeUndefined();
+  });
+
+  it('offers a retry only where asking again can change the answer', () => {
+    const retry: LocationState[] = ['denied', 'timeout', 'unavailable'];
+    const all: LocationState[] = ['explain', 'acquiring', 'ready', 'denied', 'timeout', 'unavailable', 'unsupported', 'insecure'];
+    for (const s of all) expect(canRetryLocation(s)).toBe(retry.includes(s));
+  });
+});
+
+describe('status line', () => {
+  it('tells the person they can continue in every failure state', () => {
+    for (const s of ['denied', 'timeout', 'unavailable', 'unsupported', 'insecure'] as const) {
+      const status = statusFor(s);
+      expect(status.text).toContain('still continue');
+      expect(status.tone).toBe('warn');
+    }
+  });
+
+  it('gives each failure state its own words', () => {
+    const texts = (['denied', 'timeout', 'unavailable', 'unsupported', 'insecure'] as const).map((s) => statusFor(s).text);
+    expect(new Set(texts).size).toBe(5);
+  });
+
+  it('reports the accuracy it achieved, not the one it wanted', () => {
+    expect(statusFor('ready', 137.4).text).toContain('137 m');
+    expect(statusFor('ready').text).toBe('Location found');
+  });
+
+  it('says nothing before the person has been asked', () => {
+    expect(statusFor('explain').text).toBe('');
+  });
+
+  it('takes every string from the white-label copy', () => {
+    const copy = {
+      acquiring: 'A', found: 'B', foundAccuracy: 'C {accuracy}', denied: 'D', timeout: 'E',
+      unavailable: 'F', unsupported: 'G', insecure: 'H',
+    };
+    expect(statusFor('acquiring', undefined, copy).text).toBe('A');
+    expect(statusFor('ready', undefined, copy).text).toBe('B');
+    expect(statusFor('ready', 12, copy).text).toBe('C 12');
+    expect(statusFor('denied', undefined, copy).text).toBe('D');
+    expect(statusFor('timeout', undefined, copy).text).toBe('E');
+    expect(statusFor('unavailable', undefined, copy).text).toBe('F');
+    expect(statusFor('unsupported', undefined, copy).text).toBe('G');
+    expect(statusFor('insecure', undefined, copy).text).toBe('H');
+    // A blank override keeps the default.
+    expect(statusFor('denied', undefined, { denied: '  ' }).text).toContain('still continue');
+  });
+
+  it('merges location copy code over dashboard, like every other group', () => {
+    const merged = mergeCopy({ location: { title: 'Code title' } }, { location: { title: 'Dash title', denied: 'Dash denied' } });
+    expect(merged?.location).toEqual({ title: 'Code title', denied: 'Dash denied' });
+  });
+});
+
+describe('geolocation options', () => {
+  it('asks for high accuracy and never a cached fix', () => {
+    const o = geolocationOptions();
+    expect(o.enableHighAccuracy).toBe(true);
+    expect(o.maximumAge).toBe(0);
+  });
+
+  it('honours a shorter step timeout and never samples past ten seconds', () => {
+    expect(LOCATION_MAX_SAMPLE_MS).toBe(10_000);
+    expect(samplingWindowMs()).toBe(10_000);
+    expect(samplingWindowMs(4_000)).toBe(4_000);
+    expect(samplingWindowMs(20_000)).toBe(10_000);
+    expect(samplingWindowMs(0)).toBe(10_000);
+    expect(samplingWindowMs(Number.NaN)).toBe(10_000);
+    expect(geolocationOptions(45_000).timeout).toBe(10_000);
+    expect(geolocationOptions(4_000).timeout).toBe(4_000);
+  });
+
+  it('does not turn the accuracy target into a hard gate', () => {
+    const o = geolocationOptions() as PositionOptions & { accuracyTarget?: number };
+    expect(o.accuracyTarget).toBeUndefined();
+  });
+});
+
+/** A controllable stand-in for navigator.geolocation. */
+function fakeGeolocation() {
+  let success: PositionCallback | null = null;
+  let failure: PositionErrorCallback | null = null;
+  let options: PositionOptions | undefined;
+  const cleared: number[] = [];
+  return {
+    geo: {
+      watchPosition(s: PositionCallback, f?: PositionErrorCallback | null, o?: PositionOptions) {
+        success = s; failure = f ?? null; options = o;
+        return 7;
+      },
+      clearWatch(id: number) { cleared.push(id); },
+    },
+    fix(latitude: number, longitude: number, accuracy: number) {
+      success?.({ coords: { latitude, longitude, accuracy }, timestamp: Date.now() } as GeolocationPosition);
+    },
+    fail(code: number) {
+      failure?.({ code, message: '' } as GeolocationPositionError);
+    },
+    get options() { return options; },
+    cleared,
+  };
+}
+
+describe('best-fix sampling over watchPosition', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('keeps the tightest fix seen inside the window, then stops the watch', async () => {
+    const g = fakeGeolocation();
+    const progress: number[] = [];
+    const s = sampleBestFix(g.geo, {}, (f) => progress.push(f.accuracyM ?? -1));
+    expect(g.options).toEqual({ enableHighAccuracy: true, maximumAge: 0, timeout: 10_000 });
+    g.fix(6.4281, 3.4219, 180);
+    vi.advanceTimersByTime(3_000);
+    g.fix(6.4282, 3.4218, 24);
+    vi.advanceTimersByTime(3_000);
+    g.fix(6.4290, 3.4200, 60); // worse: ignored
+    expect(g.cleared).toEqual([]);
+    vi.advanceTimersByTime(4_000);
+    await expect(s.promise).resolves.toEqual({ state: 'ready', fix: { lat: 6.4282, lng: 3.4218, accuracyM: 24 } });
+    expect(progress).toEqual([180, 24]);
+    expect(g.cleared).toEqual([7]);
+  });
+
+  it('stops early once the advisory accuracy target is reached', async () => {
+    const g = fakeGeolocation();
+    const s = sampleBestFix(g.geo, { accuracyTargetM: 150 });
+    g.fix(6.4281, 3.4219, 400);
+    expect(g.cleared).toEqual([]);
+    g.fix(6.4281, 3.4219, 90);
+    await expect(s.promise).resolves.toMatchObject({ state: 'ready', fix: { accuracyM: 90 } });
+    expect(g.cleared).toEqual([7]);
+  });
+
+  it('never fails for missing the target: the best fix goes with its real accuracy', async () => {
+    const g = fakeGeolocation();
+    const s = sampleBestFix(g.geo, { accuracyTargetM: 20 });
+    g.fix(6.4281, 3.4219, 400);
+    vi.advanceTimersByTime(10_000);
+    await expect(s.promise).resolves.toMatchObject({ state: 'ready', fix: { accuracyM: 400 } });
+  });
+
+  it('counts time spent before the first fix against the window', async () => {
+    const g = fakeGeolocation();
+    const s = sampleBestFix(g.geo, { maxWaitMs: 5_000 });
+    vi.advanceTimersByTime(4_000); // the person reading the browser prompt
+    g.fix(6.4281, 3.4219, 50);
+    vi.advanceTimersByTime(999);
+    expect(g.cleared).toEqual([]);
+    vi.advanceTimersByTime(1);
+    await expect(s.promise).resolves.toMatchObject({ state: 'ready' });
+  });
+
+  it('maps a denied permission', async () => {
+    const g = fakeGeolocation();
+    const s = sampleBestFix(g.geo);
+    g.fail(1);
+    await expect(s.promise).resolves.toEqual({ state: 'denied', fix: null });
+    expect(g.cleared).toEqual([7]);
+  });
+
+  it('maps a timeout with no fix', async () => {
+    const g = fakeGeolocation();
+    const s = sampleBestFix(g.geo);
+    g.fail(3);
+    await expect(s.promise).resolves.toEqual({ state: 'timeout', fix: null });
+  });
+
+  it('maps position unavailable', async () => {
+    const g = fakeGeolocation();
+    const s = sampleBestFix(g.geo);
+    g.fail(2);
+    await expect(s.promise).resolves.toEqual({ state: 'unavailable', fix: null });
+  });
+
+  it('keeps a fix in hand when a later reading errors', async () => {
+    const g = fakeGeolocation();
+    const s = sampleBestFix(g.geo);
+    g.fix(6.4281, 3.4219, 35);
+    g.fail(2);
+    await expect(s.promise).resolves.toEqual({ state: 'ready', fix: { lat: 6.4281, lng: 3.4219, accuracyM: 35 } });
+  });
+
+  it('ends as unavailable when the device only ever reports null island', async () => {
+    const g = fakeGeolocation();
+    const s = sampleBestFix(g.geo);
+    g.fix(0, 0, 10);
+    vi.advanceTimersByTime(10_000);
+    await expect(s.promise).resolves.toEqual({ state: 'unavailable', fix: null });
+    expect(g.cleared).toEqual([7]);
+  });
+
+  it('drops a non-finite accuracy and prefers a fix that has one', () => {
+    expect(isBetterFix({ lat: 1, lng: 1 }, null)).toBe(true);
+    expect(isBetterFix({ lat: 1, lng: 1 }, { lat: 1, lng: 1, accuracyM: 500 })).toBe(false);
+    expect(isBetterFix({ lat: 1, lng: 1, accuracyM: 500 }, { lat: 1, lng: 1 })).toBe(true);
+    expect(isBetterFix({ lat: 1, lng: 1, accuracyM: 30 }, { lat: 1, lng: 1, accuracyM: 30 })).toBe(false);
+  });
+
+  it('clears the watch when the browser answers synchronously', async () => {
+    const cleared: number[] = [];
+    const geo = {
+      watchPosition(_s: PositionCallback, f?: PositionErrorCallback | null) {
+        f?.({ code: 1, message: '' } as GeolocationPositionError);
+        return 3;
+      },
+      clearWatch(id: number) { cleared.push(id); },
+    };
+    await expect(sampleBestFix(geo).promise).resolves.toEqual({ state: 'denied', fix: null });
+    expect(cleared).toEqual([3]);
+  });
+
+  it('cancel stops the watch and nothing fires afterwards', () => {
+    const g = fakeGeolocation();
+    const progress: unknown[] = [];
+    const s = sampleBestFix(g.geo, {}, (f) => progress.push(f));
+    s.cancel();
+    g.fix(6.4281, 3.4219, 20);
+    expect(progress).toEqual([]);
+    expect(g.cleared).toEqual([7]);
+  });
+});
