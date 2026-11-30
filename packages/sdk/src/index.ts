@@ -87,6 +87,7 @@ export {
   resolveTheme, mergeAppearance, injectBrandFonts, flowThemeToEngineTheme, LIGHT_THEME, DARK_THEME,
   collectDeviceBinding, deviceBindingFrom, waitForForeground, deviceSignalsNeedsReload,
   DEVICE_SIGNALS_CAPABILITY, FLOW_RUNNER_CAPABILITIES, LOCATION_CAPABILITY,
+  ADDRESS_CAPABILITY, CHECK_IN_CAPABILITY, DOOR_PHOTO_CAPABILITY,
 } from './flows';
 export type {
   FlowTheme, ThemePreference, FlowAppearance, AppearanceColors, AppearanceTypography, AppearanceShape,
@@ -99,6 +100,7 @@ export type {
   FormField, FormFieldError, FormFieldType,
   InfoAction, InfoBullet, InfoBulletIcon, InfoCta, InfoSecondaryCta,
   PendingAction, RunFlowOptions, AppearanceCapture,
+  CheckInLinkOptions, CheckInLinkResult,
 } from './flows';
 
 // ── Silent device check (Your KYC) ──────────────────────────────────────

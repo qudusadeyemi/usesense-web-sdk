@@ -1,0 +1,225 @@
+/**
+ * CheckInApp.tsx: a check-in opened from a prompt's link, outside a Flow run
+ * (spec 8.9 SDK-33, 16.9, 17). The web half of WP 15: no background work and
+ * no local notifications on the web, but a check-in prompted by the
+ * operator's relay must work when its link is opened in a browser.
+ *
+ * It reads the exchange code from the link and removes it from the address
+ * bar first, swaps it for an address token, then runs the same check-in
+ * screen the runner uses, the existing face capture, and the check-in route.
+ * The token is held in a ref for the page's life: never in a URL, never in
+ * browser storage. The result is shown with the SDK-44 rule (a browser
+ * check-in is received and reviewed, never "passed").
+ */
+
+import { useEffect, useRef, useState } from 'react';
+import { PrimerFrame } from '../components/FacePrimer';
+import { VerificationCaptureEngine } from '../components/VerificationCaptureEngine';
+import type { CaptureSessionData } from '../types';
+import { createAddressTokenClient, parsePromptLink, scrubCodeFromLocation, type AddressToken, type AddressTokenClient } from './address-token';
+import { CheckInSurface } from './CheckInSurface';
+import { buildCheckInBody, checkInOutcomeCopy, type CheckInBurst } from './check-in';
+import { mergeCopy, txt, type FlowCopy } from './copy';
+import { injectBrandFonts, useFlowTheme, type FlowAppearance } from './theme';
+import { FlowError } from './types';
+import { Centered, CopyCtx, PrimaryButton, Spinner, ThemeCtx, primerTokens } from './ui';
+import { apiV1Base } from '../utils/api-base';
+
+/** Options for `flows.checkIn`. */
+export interface CheckInLinkOptions {
+  /**
+   * The prompt link the page was opened with. Default: the page's own
+   * address, from which the exchange code is then removed at once.
+   */
+  link?: string;
+  /** Override the API base URL. Default: https://api.usesense.ai */
+  apiBaseUrl?: string;
+  /** Mount target. Default: a full-screen overlay appended to document.body. */
+  container?: HTMLElement;
+  /** White-label appearance, as for `flows.run`. */
+  appearance?: FlowAppearance;
+  /** White-label copy, as for `flows.run` (the `checkIn` group). */
+  copy?: FlowCopy;
+  /** Brand name for the header and footer. */
+  displayName?: string;
+  /** Brand logo for the header. */
+  logoUrl?: string;
+  /** Fired when the person cancels. */
+  onCancel?: () => void;
+}
+
+/** What `flows.checkIn` resolves with, once the person taps Done. */
+export interface CheckInLinkResult {
+  /** The server's result: `counted`, `not_at_place`, `face_failed` ... */
+  result: string;
+  /** The date the check-in counted for, when it did. */
+  unitDate: string | null;
+  /** The server's wording key (`check_in.counted` ...). */
+  messageKey: string;
+}
+
+type Phase =
+  | { kind: 'opening' }
+  | { kind: 'check_in' }
+  | { kind: 'face'; session: CaptureSessionData; burst: CheckInBurst }
+  | { kind: 'submitting' }
+  | { kind: 'done'; result: CheckInLinkResult }
+  | { kind: 'failed'; error: FlowError };
+
+export function CheckInApp({ options, onResult, onError, client }: {
+  options: CheckInLinkOptions;
+  onResult: (r: CheckInLinkResult) => void;
+  onError: (e: FlowError) => void;
+  /** For tests. */
+  client?: AddressTokenClient;
+}) {
+  const theme = useFlowTheme(options.appearance);
+  useEffect(() => { injectBrandFonts(options.appearance); }, [options.appearance?.typography?.fontCss]);
+  const copy = mergeCopy(options.copy, undefined);
+  const c = copy?.checkIn;
+  const clientRef = useRef<AddressTokenClient>(client ?? createAddressTokenClient({ apiBaseUrl: options.apiBaseUrl }));
+  // The address token: here, and only here, for the page's life.
+  const tokenRef = useRef<AddressToken | null>(null);
+  const startedRef = useRef(false);
+  const [phase, setPhase] = useState<Phase>({ kind: 'opening' });
+
+  useEffect(() => {
+    if (startedRef.current) return;
+    startedRef.current = true;
+    const fromPage = options.link === undefined && typeof window !== 'undefined';
+    const link = parsePromptLink(options.link ?? (fromPage ? window.location.href : ''));
+    // Out of the address bar before anything else, whatever happens next.
+    if (fromPage) scrubCodeFromLocation();
+    if (!link.code) {
+      setPhase({ kind: 'failed', error: new FlowError('token_invalid', 'The link has no code', 'code_invalid') });
+      return;
+    }
+    clientRef.current.exchange(link.code).then(
+      (t) => {
+        tokenRef.current = { ...t, windowId: t.windowId ?? link.windowId, claimId: t.claimId ?? link.claimId };
+        setPhase({ kind: 'check_in' });
+      },
+      (e) => setPhase({ kind: 'failed', error: e instanceof FlowError ? e : new FlowError('unknown', String(e)) }),
+    );
+  }, [options.link]);
+
+  const startFace = async (burst: CheckInBurst) => {
+    const token = tokenRef.current;
+    if (!token) return;
+    setPhase({ kind: 'submitting' });
+    try {
+      const s = await clientRef.current.initCheckInSession(token);
+      setPhase({
+        kind: 'face', burst,
+        session: {
+          session_id: s.session_id, session_token: s.session_token, nonce: s.nonce,
+          policy: s.policy as CaptureSessionData['policy'],
+          upload: s.upload as CaptureSessionData['upload'],
+          geometric_coherence: (s.geometric_coherence as CaptureSessionData['geometric_coherence']) ?? null,
+          evidence: (s.evidence as CaptureSessionData['evidence']) ?? null,
+        },
+      });
+    } catch (e) {
+      setPhase({ kind: 'failed', error: e instanceof FlowError ? e : new FlowError('unknown', String(e)) });
+    }
+  };
+
+  const submit = async (burst: CheckInBurst, sessionId: string) => {
+    const token = tokenRef.current;
+    if (!token) return;
+    setPhase({ kind: 'submitting' });
+    try {
+      const r = await clientRef.current.submitCheckIn(token, buildCheckInBody(burst, sessionId));
+      setPhase({ kind: 'done', result: { result: r.result, unitDate: r.unit_date ?? null, messageKey: r.message_key } });
+    } catch (e) {
+      const err = e instanceof FlowError ? e : new FlowError('unknown', String(e));
+      if (err.serverCode === 'window_ended') {
+        setPhase({ kind: 'done', result: { result: 'window_ended', unitDate: null, messageKey: 'check_in.window_ended' } });
+      } else {
+        setPhase({ kind: 'failed', error: err });
+      }
+    }
+  };
+
+  const cancel = () => {
+    options.onCancel?.();
+    onError(new FlowError('cancelled', 'The check-in was cancelled'));
+  };
+
+  if (phase.kind === 'face') {
+    return (
+      <VerificationCaptureEngine
+        sessionData={phase.session}
+        apiBaseUrl={options.apiBaseUrl ? apiV1Base(options.apiBaseUrl) : undefined}
+        appearance={options.appearance}
+        copy={options.copy}
+        branding={options.displayName || options.logoUrl ? { display_name: options.displayName ?? '', logo_url: options.logoUrl ?? null, primary_color: theme.primary, redirect_url: null } : undefined}
+        showIntro={false}
+        onCancel={cancel}
+        onComplete={() => void submit(phase.burst, phase.session.session_id)}
+        onError={(msg) => setPhase({ kind: 'failed', error: new FlowError('provider_unavailable', msg) })}
+      />
+    );
+  }
+
+  let body: React.ReactNode;
+  if (phase.kind === 'opening' || phase.kind === 'submitting') {
+    body = (
+      <div role="status" aria-live="polite" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
+        <Spinner color={theme.primary} />
+        <span style={{ fontFamily: theme.fontBody, color: theme.fg }}>
+          {phase.kind === 'opening' ? txt(c?.opening, 'Opening your check-in…') : txt(copy?.loading?.verifying, 'Verifying')}
+        </span>
+      </div>
+    );
+  } else if (phase.kind === 'check_in') {
+    const token = tokenRef.current;
+    body = (
+      <CheckInSurface
+        color={theme.primary}
+        busy={false}
+        api={token?.windowId ? { recordConsent: (b) => clientRef.current.recordConsent(token, b) } : null}
+        onStartFace={(burst) => void startFace(burst)}
+      />
+    );
+  } else if (phase.kind === 'done') {
+    const o = checkInOutcomeCopy(phase.result.result, phase.result.messageKey, c);
+    body = (
+      <ResultFocus title={o.title} subtitle={o.body}>
+        <PrimaryButton color={theme.primary} onClick={() => onResult(phase.result)}>{txt(copy?.buttons?.done, 'Done')}</PrimaryButton>
+      </ResultFocus>
+    );
+  } else {
+    const invalid = phase.error.code === 'token_invalid' || phase.error.code === 'token_expired';
+    body = (
+      <ResultFocus
+        title={invalid ? txt(c?.linkInvalid, 'This link has expired or was already used') : txt(copy?.errors?.generic, 'Something went wrong')}
+        subtitle={invalid ? 'Open the latest message you were sent, or ask for a new link.' : phase.error.message}
+      >
+        <PrimaryButton color={theme.primary} onClick={() => onError(phase.error)}>{txt(copy?.buttons?.done, 'Done')}</PrimaryButton>
+      </ResultFocus>
+    );
+  }
+
+  return (
+    <ThemeCtx.Provider value={theme}>
+      <CopyCtx.Provider value={copy}>
+        <PrimerFrame
+          tokens={primerTokens(theme, theme.primary)}
+          brandName={options.displayName}
+          logoUrl={options.logoUrl}
+          onCancel={cancel}
+          cancelLabel={txt(copy?.buttons?.cancel, 'Cancel')}
+          fixed
+        >{body}</PrimerFrame>
+      </CopyCtx.Provider>
+    </ThemeCtx.Provider>
+  );
+}
+
+/** An end screen whose heading takes focus, so the outcome is read out. */
+function ResultFocus({ title, subtitle, children }: { title: string; subtitle: string; children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => { ref.current?.querySelector<HTMLElement>('h1')?.setAttribute('tabindex', '-1'); ref.current?.querySelector<HTMLElement>('h1')?.focus(); }, [title]);
+  return <div ref={ref} role="status" aria-live="polite"><Centered title={title} subtitle={subtitle}>{children}</Centered></div>;
+}

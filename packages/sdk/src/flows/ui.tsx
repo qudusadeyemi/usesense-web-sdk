@@ -11,6 +11,7 @@ import { createContext, useContext, useId, useState } from 'react';
 import { LIGHT_THEME, type FlowTheme } from './theme';
 import type { FlowCopy } from './copy';
 import type { FormField } from './types';
+import type { PrimerTokens } from '../components/FacePrimer';
 
 // Active theme, provided once at the top of the runner and read by every
 // presentational component via useTheme(). Defaults to LIGHT_THEME so any
@@ -202,4 +203,13 @@ export function Spinner({ color }: { color: string }) {
 
 export function humanise(s: string): string {
   return s.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+/** FlowTheme -> the shared primer's tokens. */
+export function primerTokens(t: FlowTheme, primary: string): PrimerTokens {
+  return {
+    bg: t.bg, fg: t.fg, muted: t.muted, border: t.border, primary, primaryFg: t.primaryFg,
+    fontDisplay: t.fontDisplay, fontBody: t.fontBody, buttonRadius: t.buttonRadius, buttonStyle: t.buttonStyle,
+    backgroundImage: t.backgroundImage,
+  };
 }

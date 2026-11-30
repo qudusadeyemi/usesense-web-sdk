@@ -29,8 +29,8 @@ type Phase = 'explain' | LocationState;
 
 export function CheckInSurface({ color, busy, api, env, onStartFace }: {
   color: string; busy: boolean;
-  /** Consent routes, when the caller has them. */
-  api: Pick<AddressRunClient, 'recordConsent' | 'collected'> | null;
+  /** Consent routes, when the caller has them; "what's collected" only where a route reads it. */
+  api: (Pick<AddressRunClient, 'recordConsent'> & Partial<Pick<AddressRunClient, 'collected'>>) | null;
   env?: LocationEnv;
   /** Run the selfie for this burst. */
   onStartFace: (burst: CheckInBurst) => void;
@@ -120,7 +120,7 @@ export function CheckInSurface({ color, busy, api, env, onStartFace }: {
 
       {phase === 'explain' && (
         <>
-          {api && <WhatsCollected api={api} textVersion={CHECK_IN_TEXT_VERSION} screenId={CHECK_IN_CONSENT_SCREEN} />}
+          {api?.collected && <WhatsCollected api={{ recordConsent: api.recordConsent, collected: api.collected }} textVersion={CHECK_IN_TEXT_VERSION} screenId={CHECK_IN_CONSENT_SCREEN} />}
           <PrimaryButton color={color} disabled={busy} onClick={() => void start()}>{txt(c?.start, 'Start check-in')}</PrimaryButton>
         </>
       )}

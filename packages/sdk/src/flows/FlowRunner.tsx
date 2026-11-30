@@ -14,7 +14,7 @@
  * component reads the active FlowTheme from context.
  */
 
-import { FacePrimerBody, PrimerFrame, FACE_PRIMER_COPY, type PrimerTokens } from '../components/FacePrimer';
+import { FacePrimerBody, PrimerFrame, FACE_PRIMER_COPY } from '../components/FacePrimer';
 import { collectCaptureSourceEvidence, type CaptureSourceEvidence } from '../capture/capture-source';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { VerificationCaptureEngine } from '../components/VerificationCaptureEngine';
@@ -30,7 +30,7 @@ import { FRONTAGE_DOCUMENT_TYPE, FRONTAGE_SUBMIT_WAIT_MS, frontageCaptureMethod,
 import { FlowError, type CameraFacing, type CaptureHints, type FlowRunResult, type FlowRunView, type FormField, type IdTypeOption, type InfoAction, type InfoBulletIcon, type PendingAction, type RunFlowOptions } from './types';
 import { assessDocumentFrame, DEFAULT_DOCUMENT_THRESHOLDS, guidanceFor, isCaptureReady } from './capture-quality';
 import { isPdf, pdfFirstPageToJpegBase64 } from './pdf';
-import { injectBrandFonts, mergeAppearance, useFlowTheme, type FlowAppearance, type FlowTheme } from './theme';
+import { injectBrandFonts, mergeAppearance, useFlowTheme, type FlowAppearance } from './theme';
 import { mergeCopy, txt, type FlowCopy } from './copy';
 import { codeFirstBranding } from './run-branding';
 import { endScreenCopy, endScreenKind, isSettled, resultFor, unsupportedStepCopy } from './run-state';
@@ -43,7 +43,7 @@ import { DoorSurface } from './DoorSurface';
 import { DOOR_DOCUMENT_TYPE } from './door';
 import { buildCheckInBody, type CheckInBurst } from './check-in';
 import {
-  Centered, CopyCtx, FieldRow, PrimaryButton, SecondaryButton, Spinner, ThemeCtx, humanise, normaliseField, useCopy, useTheme, validateFieldValue,
+  Centered, CopyCtx, FieldRow, primerTokens, PrimaryButton, SecondaryButton, Spinner, ThemeCtx, humanise, normaliseField, useCopy, useTheme, validateFieldValue,
 } from './ui';
 
 
@@ -1472,14 +1472,6 @@ function Frame({ brand, onCancel, children }: { brand: FlowRunView['branding']; 
   );
 }
 
-/** FlowTheme -> the shared primer's tokens. */
-function primerTokens(t: FlowTheme, primary: string): PrimerTokens {
-  return {
-    bg: t.bg, fg: t.fg, muted: t.muted, border: t.border, primary, primaryFg: t.primaryFg,
-    fontDisplay: t.fontDisplay, fontBody: t.fontBody, buttonRadius: t.buttonRadius, buttonStyle: t.buttonStyle,
-    backgroundImage: t.backgroundImage,
-  };
-}
 
 function LoadingScreen({ primary, brand, title, subtitle }: { primary: string; brand?: FlowRunView['branding']; title?: string; subtitle?: string }) {
   const t = useTheme();
