@@ -107,7 +107,7 @@ Nothing is read in the background, and nothing is read at all unless the Flow ha
 | --- | --- | --- | --- |
 | `address` | `address_capture_v1` | Always | Types the address: the kind of place, the country, a searchable list for each region level of the country (State, then LGA in Nigeria), street, number, area, landmark and "How would someone find you?" (10 to 280 characters), and a shop's opening hours. Hints under a field point out things like a placeholder or keys pressed in a row; they never block. "Are you at this address now?" defaults to no; a yes hands over to the location step above. Map search is not offered yet. |
 | `check_in` | `check_in_v1` | Where the camera can open | Reads the location once, then takes a selfie through the usual face capture. |
-| `door` | `door_photo_v1` | Where the camera can open | Takes one to three photos of the front door or shop front with the in-page camera (no upload from the gallery). |
+| `door` | `door_photo_v1` | Where the camera can open | Takes one to three photos of the front door or shop front with the in-page camera (no upload from the gallery), with a location reading at each photo. The browser asks for the location after the explanation and before the camera. |
 
 Each one explains itself, and records the person's consent for its purpose, before the browser shows any permission prompt, and links to "What's collected and how to stop". A check-in or door photo made in a browser has no device attestation, so the person is told at the start that a person reviews it, and never told at the end that it passed.
 

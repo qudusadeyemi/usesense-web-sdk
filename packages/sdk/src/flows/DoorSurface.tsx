@@ -1,9 +1,10 @@
 /**
  * DoorSurface.tsx: the door photo on the web (spec 9.6, 9.7, SDK-43).
  *
- * Our explanation first (PR-3): what is taken and why; "Open the camera"
- * records the `address.door_capture` consent and only then asks the browser
- * for the camera. The live view frames the shot ("step back so the door and
+ * Our explanation first (PR-3): what is taken and why, the location read
+ * with each photo included; "Open the camera" records the
+ * `address.door_capture` consent, then lets the browser ask for the location
+ * (never over the live camera), and only then asks for the camera. The live view frames the shot ("step back so the door and
  * signboard fit") and shows the location accuracy (DR-16). There is no
  * gallery: photos come only from the live camera (DR-15).
  *
@@ -21,7 +22,7 @@ import {
   cameraErrorReason, captureDoorFrame, contractCameraError, doorCameraConstraints, type DoorPhoto,
 } from './door';
 import { sampleCheckInBurst, type CheckInBurst } from './check-in';
-import { readLocationEnv, type LocationEnv } from './location';
+import { initialLocationState, queryLocationPermission, readLocationEnv, sampleBestFix, type LocationEnv } from './location';
 import type { AddressRunClient } from './address-client';
 import { grantConsent, WhatsCollected } from './consent';
 import { txt, type FlowCopy } from './copy';
@@ -77,7 +78,7 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
   }
   const envRef = useRef<LocationEnv | null>(null);
   if (!envRef.current) envRef.current = env ?? readLocationEnv();
-  const [phase, setPhase] = useState<'explain' | 'opening' | 'live' | 'error' | 'submitting'>('explain');
+  const [phase, setPhase] = useState<'explain' | 'locating' | 'opening' | 'live' | 'error' | 'submitting'>('explain');
   const [errorReason, setErrorReason] = useState<string>('');
   const [shots, setShots] = useState<Shot[]>([]);
   // The list as of the last change, read after an await (state lags a render).
@@ -146,14 +147,6 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
       streamRef.current = stream;
       setPhase('live');
       setStatus('');
-      // The accuracy line: one reading window while the camera is open.
-      const s = sampleCheckInBurst(envRef.current?.geolocation ?? null, { trigger: 'door', maxWaitMs: DOOR_BURST_MS });
-      cancelsRef.current.push(s.cancel);
-      void s.promise.then((r) => {
-        if (!mountedRef.current) return;
-        const best = r.burst.readings.reduce<number | null>((m, x) => (x.accuracy_m === null ? m : m === null ? x.accuracy_m : Math.min(m, x.accuracy_m)), null);
-        setAccuracy(best);
-      });
     } catch (e) {
       if (!mountedRef.current) return;
       setErrorReason(cameraErrorReason(e));
@@ -163,9 +156,37 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
 
   const start = async () => {
     await grantConsent(api, 'address.door_capture', DOOR_TEXT_VERSION, DOOR_CONSENT_SCREEN);
-    // The consent write was in flight when the step left: no camera prompt.
+    // The consent write was in flight when the step left: no prompt at all.
+    if (!mountedRef.current) return;
+    await askLocation();
     if (!mountedRef.current) return;
     await openCamera();
+  };
+
+  /**
+   * The location question, after our explanation and before the camera, so
+   * the browser never asks over the live view. Starts the accuracy line's
+   * reading, and waits only while the browser is asking: an answer, an error
+   * or its watchdog moves on to the camera. Nothing to wait for when the
+   * permission is already known, or when the page cannot read a location.
+   */
+  const askLocation = async () => {
+    const e = envRef.current;
+    if (!e?.geolocation || initialLocationState(e) !== 'explain') return;
+    const permission = await queryLocationPermission(e);
+    if (!mountedRef.current || permission === 'denied') return;
+    let answered: () => void = () => {};
+    const answer = new Promise<void>((r) => { answered = r; });
+    const s = sampleBestFix(e.geolocation, { maxWaitMs: DOOR_BURST_MS }, (fix) => {
+      answered();
+      if (mountedRef.current && fix.accuracyM !== undefined) setAccuracy((m) => (m === null ? fix.accuracyM! : Math.min(m, fix.accuracyM!)));
+    });
+    cancelsRef.current.push(s.cancel);
+    void s.promise.then(() => answered());
+    if (permission === 'granted') return;
+    setPhase('locating');
+    setStatus(txt(d?.locationAsk, 'Your browser will ask to share your location. The camera opens after you answer.'));
+    await answer;
   };
 
   const shoot = async () => {
@@ -247,7 +268,7 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
           {txt(d?.title, 'Show us your front door')}
         </h1>
         <p style={{ color: t.muted, margin: '6px 0 0', fontFamily: t.fontBody, fontSize: 15 }}>
-          {txt(d?.subtitle, 'Take one to three photos of the front of your home or shop, from outside. Photos are taken here with your camera; you cannot upload one.')}
+          {txt(d?.subtitle, 'Take one to three photos of the front of your home or shop, from outside. Photos are taken here with your camera; you cannot upload one. Your location is read as each photo is taken, to check the photos were taken at the address.')}
         </p>
       </div>
 

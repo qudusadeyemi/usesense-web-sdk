@@ -14,6 +14,8 @@ import {
   DOOR_DOCUMENT_TYPE, DOOR_JPEG_QUALITY, DOOR_MAX_LONG_EDGE, buildDoorInputs, cameraErrorReason, contractCameraError, doorPhotoLimits, captureDoorFrame, doorCameraConstraints, doorFrameSize,
 } from '../door';
 import type { LocationEnv } from '../location';
+import { purposeLabel } from '../consent';
+import { DOOR_TEXT_VERSION } from '../door';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -203,6 +205,40 @@ describe('door photo screen', () => {
     await act(async () => { give({ getTracks: () => [track] } as unknown as MediaStream); await new Promise((r) => setTimeout(r, 0)); });
     expect(track.stop).toHaveBeenCalled();
     root = createRoot(host);
+  });
+
+  it('says the location is read, and the browser asks for it after our screen and before the camera', async () => {
+    const s = setup();
+    let success: PositionCallback | null = null;
+    s.env = {
+      geolocation: { watchPosition: (ok) => { s.order.push('location prompt'); success = ok; return 1; }, clearWatch: () => {} },
+      secureContext: true,
+      permissions: { query: async () => ({ state: 'prompt' }) } as unknown as Permissions,
+    };
+    const consents: { text_version?: string }[] = [];
+    s.api.recordConsent = vi.fn(async (b: { purpose: string; text_version?: string }) => { consents.push(b); s.order.push(`consent ${b.purpose}`); }) as unknown as typeof s.api.recordConsent;
+    await mount(s);
+    // The explanation names the location before anything is asked.
+    expect(host.textContent).toMatch(/location is read as each photo is taken/i);
+    expect(host.textContent).not.toMatch(/blur/i);
+    await click('Open the camera');
+    await flush();
+    // The browser's location question is up; the camera is not asked for yet.
+    expect(s.order).toEqual(['consent address.door_capture', 'location prompt']);
+    expect(host.querySelector('[role="status"]:last-of-type')?.textContent).toMatch(/camera opens after you answer/);
+    expect(host.querySelector('video')).toBeNull();
+    await act(async () => { success?.({ coords: { latitude: 6.6, longitude: 3.3, accuracy: 12 }, timestamp: 0 } as GeolocationPosition); });
+    await flush();
+    expect(s.order[2]).toMatch(/^camera /);
+    expect(host.querySelector('video')).not.toBeNull();
+    // The consent names the wording that says so.
+    expect(consents[0].text_version).toBe(DOOR_TEXT_VERSION);
+    expect(DOOR_TEXT_VERSION).toBe('web-door-2');
+  });
+
+  it('names the location in the purpose, and never claims photos are blurred', () => {
+    expect(purposeLabel('consent.door_capture')).toMatch(/location/);
+    expect(purposeLabel('consent.door_capture')).not.toMatch(/blur/i);
   });
 
   it('stops the camera when the step goes away', async () => {

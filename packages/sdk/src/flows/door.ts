@@ -34,8 +34,11 @@ export const DOOR_BURST_MS = 10_000;
 /** The `documentType` door photos are uploaded under (contract). */
 export const DOOR_DOCUMENT_TYPE = FRONTAGE_DOCUMENT_TYPE;
 
-/** Version of the door screens' wording, recorded with the consent (PR-3). */
-export const DOOR_TEXT_VERSION = 'web-door-1';
+/**
+ * Version of the door screens' wording, recorded with the consent (PR-3).
+ * 2: the explanation says the location is read with each photo.
+ */
+export const DOOR_TEXT_VERSION = 'web-door-2';
 /** The screen the `address.door_capture` consent was given on. */
 export const DOOR_CONSENT_SCREEN = 'web/door/explain';
 

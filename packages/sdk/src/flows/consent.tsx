@@ -27,7 +27,7 @@ export function purposeLabel(copyKey: string, copy?: FlowCopy): string {
     case 'consent.address_claim': return 'Storing and checking the address you gave';
     case 'consent.background_location': return 'Your location in the background, for a few nights';
     case 'consent.physical_activity': return 'Whether your phone is moving';
-    case 'consent.door_capture': return 'Photos of the front of your home or shop';
+    case 'consent.door_capture': return 'Photos of the front of your home or shop, and your location as each is taken';
     case 'consent.check_in': return 'Check-ins: your location and a selfie';
     case 'consent.document': return 'Your proof-of-address document';
     case 'consent.agent_visit': return 'Sharing your details with a visiting agent';
