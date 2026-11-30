@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Location step in Flows.** The runner renders the `location` capture kind:
+  one foreground location reading, for the "here now" check. It declares the
+  new `location_v1` capability (`LOCATION_CAPABILITY`, now part of
+  `FLOW_RUNNER_CAPABILITIES`) in `client.capabilities` and in `?caps=`, so
+  the server sends the step only to SDKs that can show it. `?caps=` now
+  carries every capability, comma-separated (it was `device_signals_v1`
+  alone).
+- The screen explains the request before the browser asks, then keeps the
+  most accurate fix from up to 10 seconds of `watchPosition`. A refused
+  permission, a timeout, an unavailable position, a browser without
+  geolocation and a page that is not https each get their own message, and
+  every one still continues without coordinates: the step never fails a run.
+- `FlowCopy.location` for the screen's wording, and the `CaptureRung` type.
+  `PendingAction` gains the `location` capture.
+
+### Notes
+
+- Geolocation needs https, and an iframe that embeds the runner needs
+  `allow="geolocation"`.
+- The web sends `attested: false` on every reading and takes no frontage
+  photo on this screen.
+
 ## [4.17.0] - 2026-11-21
 
 Found in a device test of 4.16.1 in Chrome on a Galaxy A03 and Safari on an

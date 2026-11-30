@@ -90,6 +90,15 @@ The client result is for your UI only. Decide on your server, from the `flow_run
 
 `serverCode` carries the server's own error code when there is one.
 
+**5. Location steps.** A Flow can ask for one location reading (the "here now" check). The runner declares the `location_v1` capability on load and on every advance, so the server only sends the step to SDK versions that can show it. The screen explains the request first and calls the browser's Geolocation API only when the person chooses to share. It then keeps the most accurate reading from up to 10 seconds of sampling and submits `latitude`, `longitude`, `accuracy_m` (whole metres), `attested: false` (the web has no device attestation) and `rung`.
+
+The step never fails the run. A refused permission, a timeout, an unavailable position, a browser without geolocation and a page that is not served over https each show their own message and still continue, without coordinates. Two things to know when you embed the runner:
+
+- Serve the page over https. Browsers refuse geolocation anywhere else.
+- If the runner is inside an iframe, the frame needs `allow="geolocation"`.
+
+Nothing is read in the background, and nothing is read at all unless the Flow has a location step. Wording is under `copy.location` (see White-labeling).
+
 ## Keep your API key off the device
 
 For a single face capture, create the session on your server and hand the page a short-lived, single-use client token.
