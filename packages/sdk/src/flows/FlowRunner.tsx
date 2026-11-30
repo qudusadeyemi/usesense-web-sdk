@@ -486,10 +486,15 @@ function validateFieldValue(field: FormField, raw: string | boolean): string | n
  * without coordinates. So the continue button is never disabled by the
  * location state.
  *
- * The browser's permission prompt is never the first thing the person sees.
- * The screen opens on an explanation and asks only when they choose to share,
- * unless the permission is already granted (then it starts at once) or
- * already denied (then it says so and does not ask again).
+ * The browser's permission prompt is never the first thing the person sees,
+ * and the Geolocation API is never called before they press "Share my
+ * location": not even when the permission is already granted. A permission
+ * already denied says so and does not ask again. Once a fix is held, sending
+ * it is still a choice: "Continue without location" stays on offer.
+ *
+ * Pressing Enter in a descriptor field never shares, skips or cuts a sample
+ * short. Before the person has chosen, and while sampling, only the buttons
+ * move the step on.
  *
  * `env` is the browser seam (geolocation, secure context, permissions), for
  * tests.
@@ -520,6 +525,9 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, e
   const samplerRef = useRef<{ cancel: () => void } | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const statusRef = useRef<HTMLDivElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  // Set when a failed validation should move focus to the first invalid field.
+  const focusInvalidRef = useRef(false);
   // Set when the person pressed a button that is about to leave the screen
   // (share, try again), so focus moves to the status line instead of being
   // dropped. Never set by a background change: that would pull focus out of
@@ -546,7 +554,8 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, e
   }, []);
 
   // On entry: focus the heading so the new step is announced, and read the
-  // permission the browser already holds (it never prompts).
+  // permission the browser already holds (it never prompts). Only a denial
+  // changes anything: a permission already granted still waits for the tap.
   useEffect(() => {
     headingRef.current?.focus();
     let cancelled = false;
@@ -554,11 +563,17 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, e
       void queryLocationPermission(envRef.current!).then((permission) => {
         if (cancelled || stateRef.current !== 'explain') return;
         if (permission === 'denied') setState('denied');
-        else if (permission === 'granted') acquire(false);
       });
     }
     return () => { cancelled = true; samplerRef.current?.cancel(); samplerRef.current = null; };
-  }, [acquire]);
+  }, []);
+
+  // After a failed validation, put the person on the first field to fix.
+  useEffect(() => {
+    if (!focusInvalidRef.current) return;
+    focusInvalidRef.current = false;
+    formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [clientErrors]);
 
   useEffect(() => {
     if (!focusStatusRef.current || state === 'explain') return;
@@ -566,13 +581,14 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, e
     statusRef.current?.focus();
   }, [state]);
 
-  const submit = () => {
+  // `withFix` false is "Continue without location": the fix in hand stays here.
+  const submit = (withFix: boolean) => {
     const next: Record<string, string> = {};
     for (const f of normalised) {
       const err = validateFieldValue(f, values[f.key] ?? '');
       if (err) next[f.key] = err;
     }
-    if (Object.keys(next).length > 0) { setClientErrors(next); return; }
+    if (Object.keys(next).length > 0) { focusInvalidRef.current = true; setClientErrors(next); return; }
     const descriptors: Record<string, string | number | boolean> = {};
     for (const f of normalised) {
       const raw = values[f.key];
@@ -583,7 +599,7 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, e
     samplerRef.current?.cancel();
     samplerRef.current = null;
     // `fix` is the best reading so far, so continuing mid-sample still sends it.
-    onSubmit(buildLocationInputs({ fix, descriptors, requestedRung: action.locationRung }));
+    onSubmit(buildLocationInputs({ fix: withFix ? fix : null, descriptors, requestedRung: action.locationRung }));
   };
 
   return (
@@ -595,9 +611,11 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, e
       busy={busy}
       headingRef={headingRef}
       statusRef={statusRef}
+      formRef={formRef}
       onShare={() => acquire(true)}
       onRetry={() => acquire(true)}
-      onContinue={submit}
+      onContinue={() => submit(true)}
+      onSkip={() => submit(false)}
     >
       {normalised.map((f) => (
         <FieldRow
@@ -623,16 +641,20 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, e
  * every string from `copy.location` (white-label), never from literals.
  * `children` are the descriptor fields, when the step asks for any.
  */
-export function LocationView({ state, accuracyM, hasFix, color, busy, headingRef, statusRef, onShare, onRetry, onContinue, children }: {
+export function LocationView({ state, accuracyM, hasFix, color, busy, headingRef, statusRef, formRef, onShare, onRetry, onContinue, onSkip, children }: {
   state: LocationState;
   accuracyM?: number;
   hasFix: boolean;
   color: string; busy: boolean;
   headingRef?: React.Ref<HTMLHeadingElement>;
   statusRef?: React.Ref<HTMLDivElement>;
+  formRef?: React.Ref<HTMLFormElement>;
   onShare: () => void;
   onRetry: () => void;
+  /** Continue with whatever fix is held (none, when there is none). */
   onContinue: () => void;
+  /** Continue without a location even when a fix is held. Defaults to onContinue. */
+  onSkip?: () => void;
   children?: React.ReactNode;
 }) {
   const t = useTheme();
@@ -643,14 +665,20 @@ export function LocationView({ state, accuracyM, hasFix, color, busy, headingRef
   const toneColor = status.tone === 'ok' ? t.success : status.tone === 'warn' ? t.warning : t.muted;
   const skipLabel = txt(copy?.location?.skip, 'Continue without location');
   const continueLabel = busy ? txt(copy?.buttons?.submitting, 'Submitting…') : hasFix ? txt(copy?.buttons?.continue, 'Continue') : skipLabel;
+  const skip = onSkip ?? onContinue;
+  // Enter in a descriptor field is an implicit submit. It must not skip the
+  // location before the person has chosen, nor cut a sample short: in those
+  // two states only the buttons act.
+  const buttonsOnly = state === 'explain' || state === 'acquiring';
 
   return (
     <form
+      ref={formRef}
       aria-labelledby={titleId}
       aria-describedby={subtitleId}
       noValidate
       style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', maxWidth: 380 }}
-      onSubmit={(e) => { e.preventDefault(); onContinue(); }}
+      onSubmit={(e) => { e.preventDefault(); if (!buttonsOnly) onContinue(); }}
     >
       <div style={{ marginBottom: 2 }}>
         <h1 id={titleId} ref={headingRef} tabIndex={-1} style={{ fontSize: 24, fontWeight: 700, margin: 0, color: t.fg, fontFamily: t.fontDisplay, letterSpacing: '-0.01em', outline: 'none' }}>
@@ -711,10 +739,16 @@ export function LocationView({ state, accuracyM, hasFix, color, busy, headingRef
       {state === 'explain' ? (
         <>
           <PrimaryButton color={color} disabled={busy} onClick={onShare}>{txt(copy?.location?.allow, 'Share my location')}</PrimaryButton>
-          <SecondaryButton disabled={busy} onClick={onContinue}>{skipLabel}</SecondaryButton>
+          <SecondaryButton disabled={busy} onClick={skip}>{skipLabel}</SecondaryButton>
         </>
       ) : (
-        <PrimaryButton color={color} disabled={busy}>{continueLabel}</PrimaryButton>
+        <>
+          {/* While sampling this is a plain button, so only a press continues.
+              Afterwards it is the form's submit button and Enter works too. */}
+          <PrimaryButton color={color} disabled={busy} onClick={buttonsOnly ? onContinue : undefined}>{continueLabel}</PrimaryButton>
+          {/* A fix in hand is offered, never imposed. */}
+          {hasFix && <SecondaryButton disabled={busy} onClick={skip}>{skipLabel}</SecondaryButton>}
+        </>
       )}
     </form>
   );
@@ -800,6 +834,9 @@ function FieldRow({ field, value, error, color, busy, onChange }: {
   const label = field.label ?? humanise(field.key);
   const required = field.required !== false;
   const [focused, setFocused] = useState(false);
+  // An error is tied to its control and announced when it appears.
+  const errorId = useId();
+  const invalidProps = error ? { 'aria-invalid': true, 'aria-describedby': errorId } as const : {};
   const borderColor = error ? t.destructive : focused ? color : t.border;
   const inputStyle: React.CSSProperties = {
     padding: '12px 14px', border: `1px solid ${borderColor}`, borderRadius: 12, fontSize: 16, width: '100%', boxSizing: 'border-box',
@@ -815,13 +852,13 @@ function FieldRow({ field, value, error, color, busy, onChange }: {
       <span style={{ fontWeight: 600, color: t.fg }}>{label}{required && <span style={{ color: t.destructive }}> *</span>}</span>
       {input}
       {field.hint && !error && <span style={{ color: t.muted, fontSize: 12 }}>{field.hint}</span>}
-      {error && <span style={{ color: t.destructive, fontSize: 12 }}>{error}</span>}
+      {error && <span id={errorId} role="alert" style={{ color: t.destructive, fontSize: 12 }}>{error}</span>}
     </label>
   );
 
   if (field.type === 'country') {
     return wrap(
-      <select disabled={busy} style={inputStyle} value={(value as string) ?? ''} {...focusProps} onChange={(e) => onChange(e.target.value)}>
+      <select disabled={busy} style={inputStyle} value={(value as string) ?? ''} {...focusProps} {...invalidProps} onChange={(e) => onChange(e.target.value)}>
         <option value="">{field.placeholder ?? 'Select a country…'}</option>
         {(field.allowed_countries ?? []).map((iso) => <option key={iso} value={iso}>{iso}</option>)}
       </select>,
@@ -829,7 +866,7 @@ function FieldRow({ field, value, error, color, busy, onChange }: {
   }
   if (field.type === 'select') {
     return wrap(
-      <select disabled={busy} style={inputStyle} value={(value as string) ?? ''} {...focusProps} onChange={(e) => onChange(e.target.value)}>
+      <select disabled={busy} style={inputStyle} value={(value as string) ?? ''} {...focusProps} {...invalidProps} onChange={(e) => onChange(e.target.value)}>
         <option value="">{field.placeholder ?? 'Select…'}</option>
         {(field.options ?? []).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>,
@@ -839,11 +876,11 @@ function FieldRow({ field, value, error, color, busy, onChange }: {
     return (
       <label style={{ display: 'flex', alignItems: 'flex-start', gap: 10, fontSize: 14, fontFamily: t.fontBody, background: t.card, border: `1px solid ${t.border}`, borderRadius: 12, padding: '12px 14px' }}>
         <input type="checkbox" disabled={busy} checked={value === true} style={{ accentColor: color, marginTop: 3, width: 16, height: 16 }}
-          onChange={(e) => onChange(e.target.checked)} />
+          {...invalidProps} onChange={(e) => onChange(e.target.checked)} />
         <span style={{ flex: 1, color: t.fg }}>
           {label}{required && <span style={{ color: t.destructive }}> *</span>}
           {field.hint && !error && <span style={{ display: 'block', color: t.muted, fontSize: 12, marginTop: 2 }}>{field.hint}</span>}
-          {error && <span style={{ display: 'block', color: t.destructive, fontSize: 12, marginTop: 2 }}>{error}</span>}
+          {error && <span id={errorId} role="alert" style={{ display: 'block', color: t.destructive, fontSize: 12, marginTop: 2 }}>{error}</span>}
         </span>
       </label>
     );
@@ -864,6 +901,7 @@ function FieldRow({ field, value, error, color, busy, onChange }: {
       placeholder={field.placeholder}
       value={(value as string) ?? ''}
       {...focusProps}
+      {...invalidProps}
       onChange={(e) => onChange(e.target.value)}
       disabled={busy}
     />,

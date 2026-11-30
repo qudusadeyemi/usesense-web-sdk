@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildLocationInputs,
   canRetryLocation,
+  geolocationAllowedByPolicy,
   geolocationOptions,
   initialLocationState,
   isBetterFix,
@@ -192,6 +193,27 @@ describe('permission and error state mapping', () => {
     expect(initialLocationState({ geolocation: null, secureContext: true })).toBe('unsupported');
   });
 
+  it('reports a permissions policy that forbids geolocation, and only a known refusal', () => {
+    expect(initialLocationState({ geolocation, secureContext: true, policyAllowsGeolocation: false })).toBe('blocked');
+    expect(initialLocationState({ geolocation, secureContext: true, policyAllowsGeolocation: true })).toBe('explain');
+    expect(initialLocationState({ geolocation, secureContext: true, policyAllowsGeolocation: undefined })).toBe('explain');
+    expect(canRetryLocation('blocked')).toBe(false);
+    expect(statusFor('blocked', undefined, { blocked: 'Z' }).text).toBe('Z');
+  });
+
+  it('reads the permissions policy where the browser has one, and calls absence unknown', () => {
+    const policy = (allowed: unknown) => ({ allowsFeature: (f: string) => (f === 'geolocation' ? allowed : true) });
+    expect(geolocationAllowedByPolicy({ permissionsPolicy: policy(false) })).toBe(false);
+    expect(geolocationAllowedByPolicy({ permissionsPolicy: policy(true) })).toBe(true);
+    // The older name, still the only one in some browsers.
+    expect(geolocationAllowedByPolicy({ featurePolicy: policy(false) })).toBe(false);
+    expect(geolocationAllowedByPolicy({})).toBeUndefined();
+    expect(geolocationAllowedByPolicy(undefined)).toBeUndefined();
+    expect(geolocationAllowedByPolicy({ permissionsPolicy: {} })).toBeUndefined();
+    expect(geolocationAllowedByPolicy({ permissionsPolicy: policy('yes') })).toBeUndefined();
+    expect(geolocationAllowedByPolicy({ permissionsPolicy: { allowsFeature: () => { throw new Error('detached'); } } })).toBeUndefined();
+  });
+
   it('reads the permission the browser already holds, and never throws', async () => {
     const perms = (state: string) => ({ permissions: { query: async () => ({ state }) } });
     expect(await queryLocationPermission(perms('granted'))).toBe('granted');
@@ -204,14 +226,14 @@ describe('permission and error state mapping', () => {
 
   it('offers a retry only where asking again can change the answer', () => {
     const retry: LocationState[] = ['denied', 'timeout', 'unavailable'];
-    const all: LocationState[] = ['explain', 'acquiring', 'ready', 'denied', 'timeout', 'unavailable', 'unsupported', 'insecure'];
+    const all: LocationState[] = ['explain', 'acquiring', 'ready', 'denied', 'timeout', 'unavailable', 'unsupported', 'insecure', 'blocked'];
     for (const s of all) expect(canRetryLocation(s)).toBe(retry.includes(s));
   });
 });
 
 describe('status line', () => {
   it('tells the person they can continue in every failure state', () => {
-    for (const s of ['denied', 'timeout', 'unavailable', 'unsupported', 'insecure'] as const) {
+    for (const s of ['denied', 'timeout', 'unavailable', 'unsupported', 'insecure', 'blocked'] as const) {
       const status = statusFor(s);
       expect(status.text).toContain('still continue');
       expect(status.tone).toBe('warn');
@@ -219,8 +241,8 @@ describe('status line', () => {
   });
 
   it('gives each failure state its own words', () => {
-    const texts = (['denied', 'timeout', 'unavailable', 'unsupported', 'insecure'] as const).map((s) => statusFor(s).text);
-    expect(new Set(texts).size).toBe(5);
+    const texts = (['denied', 'timeout', 'unavailable', 'unsupported', 'insecure', 'blocked'] as const).map((s) => statusFor(s).text);
+    expect(new Set(texts).size).toBe(6);
   });
 
   it('reports the accuracy it achieved, not the one it wanted', () => {

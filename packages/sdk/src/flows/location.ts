@@ -42,6 +42,9 @@ export interface PositionFix {
  *  - `unsupported`: this browser has no Geolocation API.
  *  - `insecure`: the page is not a secure context, where browsers refuse
  *    geolocation outright.
+ *  - `blocked`: the embedding page's permissions policy forbids geolocation
+ *    (a cross-origin iframe without `allow="geolocation"`). Asking again
+ *    cannot change that, so there is no retry.
  *
  * None of the failure states ends the step: each one still submits, without
  * coordinates.
@@ -54,7 +57,8 @@ export type LocationState =
   | 'timeout'
   | 'unavailable'
   | 'unsupported'
-  | 'insecure';
+  | 'insecure'
+  | 'blocked';
 
 /** The bits of the browser the capture needs (injectable for tests). */
 export interface LocationEnv {
@@ -64,6 +68,30 @@ export interface LocationEnv {
   secureContext?: boolean;
   /** `navigator.permissions`, where the browser has it. */
   permissions?: { query(descriptor: { name: 'geolocation' }): Promise<{ state: string }> } | null;
+  /**
+   * What the document's permissions policy says about geolocation: false when
+   * it forbids it, true when it allows it, undefined when the browser cannot
+   * say (no Permissions Policy API).
+   */
+  policyAllowsGeolocation?: boolean;
+}
+
+/**
+ * Whether the document's permissions policy allows geolocation, read from
+ * `document.permissionsPolicy` or the older `document.featurePolicy`.
+ * Undefined means unknown: the browser has neither, or the call failed.
+ */
+export function geolocationAllowedByPolicy(doc: unknown): boolean | undefined {
+  type Policy = { allowsFeature?: (feature: string) => unknown };
+  const d = doc as { permissionsPolicy?: Policy; featurePolicy?: Policy } | null | undefined;
+  try {
+    const policy = d?.permissionsPolicy ?? d?.featurePolicy;
+    if (!policy || typeof policy.allowsFeature !== 'function') return undefined;
+    const allowed = policy.allowsFeature('geolocation');
+    return typeof allowed === 'boolean' ? allowed : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Read the capture's environment from the browser globals. Safe without a DOM. */
@@ -73,6 +101,7 @@ export function readLocationEnv(): LocationEnv {
     geolocation: nav?.geolocation ?? null,
     secureContext: typeof window === 'undefined' ? undefined : window.isSecureContext,
     permissions: (nav?.permissions as LocationEnv['permissions']) ?? null,
+    policyAllowsGeolocation: geolocationAllowedByPolicy(typeof document === 'undefined' ? undefined : document),
   };
 }
 
@@ -80,11 +109,14 @@ export function readLocationEnv(): LocationEnv {
  * The state the screen opens in. An insecure page and a browser without
  * geolocation cannot ask at all, so they skip the explanation and say why.
  * The insecure check comes first: some browsers keep `navigator.geolocation`
- * on an http page and only fail when it is called.
+ * on an http page and only fail when it is called. A permissions policy that
+ * forbids geolocation is the same kind of dead end: the browser would refuse
+ * without asking, and a retry could never succeed.
  */
-export function initialLocationState(env: Pick<LocationEnv, 'geolocation' | 'secureContext'>): LocationState {
+export function initialLocationState(env: Pick<LocationEnv, 'geolocation' | 'secureContext' | 'policyAllowsGeolocation'>): LocationState {
   if (env.secureContext === false) return 'insecure';
   if (!env.geolocation) return 'unsupported';
+  if (env.policyAllowsGeolocation === false) return 'blocked';
   return 'explain';
 }
 
@@ -355,6 +387,8 @@ export function statusFor(
       return { text: txt(copy?.unsupported, 'This browser cannot share a location. You can still continue without it.'), tone: 'warn' };
     case 'insecure':
       return { text: txt(copy?.insecure, 'Location only works on a secure (https) page. You can still continue without it.'), tone: 'warn' };
+    case 'blocked':
+      return { text: txt(copy?.blocked, 'Location is blocked for this page by the site it is shown in. You can still continue without it.'), tone: 'warn' };
     default:
       return { text: '', tone: 'muted' };
   }

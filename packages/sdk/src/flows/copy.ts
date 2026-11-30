@@ -38,14 +38,15 @@ export interface FlowCopy {
    * screen and explain the request before the browser asks; `allow` starts
    * it, `skip` continues without a location, `retry` asks again. The rest is
    * the status line for each state. `{accuracy}` in `foundAccuracy` is the
-   * accuracy achieved, in whole metres.
+   * accuracy achieved, in whole metres. `blocked` is shown when the embedding
+   * page's permissions policy forbids geolocation.
    */
   location?: {
     title?: string; subtitle?: string;
     allow?: string; skip?: string; retry?: string;
     acquiring?: string; found?: string; foundAccuracy?: string;
     denied?: string; timeout?: string; unavailable?: string;
-    unsupported?: string; insecure?: string;
+    unsupported?: string; insecure?: string; blocked?: string;
   };
 
   /** Document capture surfaces. */

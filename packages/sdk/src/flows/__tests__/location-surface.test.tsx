@@ -19,7 +19,7 @@ import type { FlowRunView, PendingAction } from '../types';
 
 type LocationAction = Extract<PendingAction, { kind: 'capture'; capture: 'location' }>;
 const ACTION: LocationAction = { kind: 'capture', capture: 'location', toolId: 'address_capture' };
-const ALL_STATES: LocationState[] = ['explain', 'acquiring', 'ready', 'denied', 'timeout', 'unavailable', 'unsupported', 'insecure'];
+const ALL_STATES: LocationState[] = ['explain', 'acquiring', 'ready', 'denied', 'timeout', 'unavailable', 'unsupported', 'insecure', 'blocked'];
 const PRIMARY = '#123456';
 const noop = () => {};
 
@@ -75,6 +75,15 @@ async function mount(env: LocationEnv, action: LocationAction = ACTION) {
 const button = (label: string) => [...host.querySelectorAll('button')].find((b) => b.textContent === label) as HTMLButtonElement | undefined;
 const click = (label: string) => act(async () => { button(label)!.click(); });
 const status = () => host.querySelector('[role="status"]') as HTMLElement;
+/** What pressing Enter in a field does: the browser's implicit form submit. */
+const pressEnter = () => act(async () => {
+  host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+});
+const type = (input: HTMLInputElement, value: string) => act(async () => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+});
+const LANDMARK: LocationAction = { ...ACTION, descriptorFields: [{ key: 'landmark', type: 'text', label: 'Nearest landmark', required: false }] };
 
 describe('location screen states', () => {
   it('explains the request before the browser is asked', () => {
@@ -111,6 +120,26 @@ describe('location screen states', () => {
     expect(viewHtml('unsupported')).toContain('This browser cannot share a location');
     expect(viewHtml('insecure')).toContain('secure (https) page');
     for (const s of ['unsupported', 'insecure'] as const) expect(viewHtml(s)).not.toContain('Try again');
+  });
+
+  it('says when the embedding page blocks location, and offers no dead retry', () => {
+    const html = viewHtml('blocked');
+    expect(html).toContain('blocked for this page');
+    expect(html).toContain('still continue');
+    expect(html).not.toContain('Try again');
+    expect(html).not.toContain('Share my location');
+    expect(html).toContain('Continue without location');
+  });
+
+  it('offers to continue without location whenever a fix is held, and only then', () => {
+    for (const s of ['ready', 'acquiring'] as const) {
+      const held = viewHtml(s, { hasFix: true, accuracyM: 30 });
+      expect(held).toContain('>Continue<');
+      expect(held).toContain('>Continue without location<');
+    }
+    // With no fix the one button already says it: no duplicate.
+    expect(viewHtml('acquiring').match(/Continue without location/g)).toHaveLength(1);
+    expect(viewHtml('denied').match(/Continue without location/g)).toHaveLength(1);
   });
 
   it('never disables the way forward because of the location state', () => {
@@ -219,13 +248,87 @@ describe('location screen accessibility', () => {
   });
 
   it('does not pull focus out of a field when the fix arrives in the background', async () => {
-    const f = fakeEnv({ permissions: { query: async () => ({ state: 'granted' }) } });
-    await mount(f.env, { ...ACTION, descriptorFields: [{ key: 'landmark', type: 'text', label: 'Nearest landmark', required: false }] });
+    const f = fakeEnv();
+    await mount(f.env, LANDMARK);
+    await click('Share my location');
     const input = host.querySelector('input')!;
     await act(async () => { input.focus(); });
     await act(async () => { f.fix(6.4281, 3.4219, 20); f.fail(3); });
     expect(status().textContent).toContain('Location found');
     expect(document.activeElement).toBe(input);
+  });
+});
+
+describe('field errors are tied to their fields and announced', () => {
+  const FIELDS: LocationAction = {
+    ...ACTION,
+    descriptorFields: [
+      { key: 'house_number', type: 'text', label: 'House number', required: false },
+      { key: 'street_name', type: 'text', label: 'Street', required: true },
+      { key: 'locality', type: 'text', label: 'Area', required: true },
+    ],
+  };
+
+  it('marks nothing invalid before a validation fails', async () => {
+    await mount(fakeEnv().env, FIELDS);
+    for (const input of host.querySelectorAll('input')) {
+      expect(input.hasAttribute('aria-invalid')).toBe(false);
+      expect(input.hasAttribute('aria-describedby')).toBe(false);
+    }
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('marks each invalid field, points it at its message, and focuses the first one', async () => {
+    const onSubmit = await mount(fakeEnv().env, FIELDS);
+    await click('Continue without location');
+    expect(onSubmit).not.toHaveBeenCalled();
+    const [house, street, area] = [...host.querySelectorAll('input')];
+    expect(house.hasAttribute('aria-invalid')).toBe(false);
+    for (const [input, words] of [[street, 'Street is required'], [area, 'Area is required']] as const) {
+      expect(input.getAttribute('aria-invalid')).toBe('true');
+      const message = document.getElementById(input.getAttribute('aria-describedby')!)!;
+      expect(message.textContent).toBe(words);
+      expect(message.getAttribute('role')).toBe('alert');
+    }
+    expect(document.activeElement).toBe(street);
+    // Fixing a field clears its mark.
+    await type(street, 'Adeola Odeku Street');
+    expect(street.hasAttribute('aria-invalid')).toBe(false);
+    expect(area.getAttribute('aria-invalid')).toBe('true');
+  });
+
+  it('marks a field the server rejected', async () => {
+    await act(async () => {
+      root.render(<LocationSurface action={FIELDS} color={PRIMARY} busy={false} serverErrors={{ locality: 'Unknown area' }} onSubmit={noop} env={fakeEnv().env} />);
+    });
+    const area = [...host.querySelectorAll('input')][2];
+    expect(area.getAttribute('aria-invalid')).toBe('true');
+    expect(document.getElementById(area.getAttribute('aria-describedby')!)!.textContent).toBe('Unknown area');
+  });
+
+  it('form steps gain the same attributes and submit as before', async () => {
+    const formView = (fields: unknown[]): FlowRunView => ({
+      flowRun: { id: 'fr_1', state: 'in_progress', outcome: null, cursorStepId: 's1', environment: 'production', pendingAction: { kind: 'capture', capture: 'form', fields } as PendingAction },
+      definitionSteps: [], stepRuns: [], branding: null,
+    });
+    const view = formView([{ key: 'first_name', type: 'text', label: 'First name', required: true }]);
+    const fetcher = vi.fn(async (_url: string, init?: RequestInit) => new Response(JSON.stringify(view), { status: 200, headers: { 'x-method': init?.method ?? 'GET' } }));
+    vi.stubGlobal('fetch', fetcher);
+    await act(async () => { root.render(<FlowRunner options={{ flowRunId: 'fr_1', sdkToken: 't' }} onResult={noop} onError={noop} />); });
+    await act(async () => {});
+    const input = () => host.querySelector('input')!;
+    expect(input().hasAttribute('aria-invalid')).toBe(false);
+    await click('Continue');
+    expect(input().getAttribute('aria-invalid')).toBe('true');
+    expect(document.getElementById(input().getAttribute('aria-describedby')!)!.textContent).toBe('First name is required');
+    expect(fetcher).toHaveBeenCalledTimes(1); // nothing was sent
+    await type(input(), 'Ada');
+    expect(input().hasAttribute('aria-invalid')).toBe(false);
+    await click('Continue');
+    await act(async () => {});
+    vi.unstubAllGlobals();
+    const [, init] = fetcher.mock.calls[1] as [string, RequestInit];
+    expect(JSON.parse(init.body as string).inputs).toEqual({ first_name: 'Ada' });
   });
 });
 
@@ -309,11 +412,70 @@ describe('location screen: from browser condition to what is submitted', () => {
     expect(onSubmit).toHaveBeenCalledWith({ rung: 'spoken_description' });
   });
 
-  it('a permission already granted starts sampling without a second ask', async () => {
+  it('a permission already granted still waits for the tap', async () => {
     const f = fakeEnv({ permissions: { query: async () => ({ state: 'granted' }) } });
     await mount(f.env);
+    await act(async () => {});
+    expect(f.calls.watch).toBe(0);
+    expect(status().textContent).toBe('');
+    expect(button('Share my location')).toBeDefined();
+    await click('Share my location');
     expect(f.calls.watch).toBe(1);
     expect(status().textContent).toContain('Finding your location');
+  });
+
+  it('a fix in hand is offered, not imposed: continue without location sends no coordinates', async () => {
+    const f = fakeEnv();
+    const onSubmit = await mount(f.env);
+    await click('Share my location');
+    await act(async () => { f.fix(6.4281, 3.4219, 20); f.fail(3); });
+    expect(status().textContent).toContain('Location found');
+    expect(button('Continue')).toBeDefined();
+    await click('Continue without location');
+    expect(onSubmit).toHaveBeenCalledWith({ rung: 'spoken_description' });
+  });
+
+  it('a page whose embedder blocks geolocation says so, with no retry and no call', async () => {
+    const f = fakeEnv({ policyAllowsGeolocation: false });
+    const onSubmit = await mount(f.env);
+    expect(status().textContent).toContain('blocked for this page');
+    expect(button('Try again')).toBeUndefined();
+    expect(button('Share my location')).toBeUndefined();
+    await click('Continue without location');
+    expect(f.calls.watch).toBe(0);
+    expect(onSubmit).toHaveBeenCalledWith({ rung: 'spoken_description' });
+  });
+
+  it('a policy that allows geolocation, or cannot be read, opens on the explanation', async () => {
+    await mount(fakeEnv({ policyAllowsGeolocation: true }).env);
+    expect(button('Share my location')).toBeDefined();
+    act(() => root.unmount());
+    root = createRoot(host);
+    await mount(fakeEnv({ policyAllowsGeolocation: undefined }).env);
+    expect(button('Share my location')).toBeDefined();
+  });
+
+  it('survives a watchPosition that throws: unavailable, and still continues', async () => {
+    const f = fakeEnv();
+    f.env.geolocation!.watchPosition = () => { throw new Error('SecurityError'); };
+    const onSubmit = await mount(f.env);
+    await click('Share my location');
+    expect(status().textContent).toContain('could not get your location');
+    await click('Continue without location');
+    expect(onSubmit).toHaveBeenCalledWith({ rung: 'spoken_description' });
+  });
+
+  it('shows the retry when the browser never answers the prompt', async () => {
+    vi.useFakeTimers();
+    const f = fakeEnv();
+    await mount(f.env);
+    await click('Share my location');
+    await act(async () => { await vi.advanceTimersByTimeAsync(44_999); });
+    expect(status().textContent).toContain('Finding your location');
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(status().textContent).toContain('took too long');
+    expect(button('Try again')).toBeDefined();
+    expect(f.calls.cleared).toEqual([1]);
   });
 
   it('an insecure page says so and submits without coordinates', async () => {
@@ -349,6 +511,53 @@ describe('location screen: from browser condition to what is submitted', () => {
     });
     await click('Continue without location');
     expect(onSubmit).toHaveBeenCalledWith({ landmark: 'behind the market', rung: 'spoken_description' });
+  });
+
+  describe('Enter in a descriptor field (implicit submit)', () => {
+    it('does not submit the step from the explanation', async () => {
+      const f = fakeEnv();
+      const onSubmit = await mount(f.env, LANDMARK);
+      await type(host.querySelector('input')!, 'behind the market');
+      await pressEnter();
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(f.calls.watch).toBe(0);
+      expect(button('Share my location')).toBeDefined();
+      // The buttons still work.
+      await click('Continue without location');
+      expect(onSubmit).toHaveBeenCalledWith({ landmark: 'behind the market', rung: 'spoken_description' });
+    });
+
+    it('is ignored while sampling, with or without a fix so far, and the button still continues', async () => {
+      const f = fakeEnv();
+      const onSubmit = await mount(f.env, LANDMARK);
+      await click('Share my location');
+      await pressEnter();
+      await act(async () => { f.fix(6.4281, 3.4219, 300); });
+      await pressEnter();
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(f.calls.cleared).toEqual([]); // the sample was not cut short
+      expect(status().textContent).toContain('Finding your location');
+      await click('Continue');
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ latitude: 6.4281, accuracy_m: 300 }));
+    });
+
+    it('submits once sampling is over', async () => {
+      const f = fakeEnv();
+      const onSubmit = await mount(f.env, LANDMARK);
+      await click('Share my location');
+      await act(async () => { f.fix(6.4281, 3.4219, 20); f.fail(3); });
+      await pressEnter();
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ latitude: 6.4281, attested: false, rung: 'at_the_door' }));
+    });
+
+    it('submits without coordinates from a failure state', async () => {
+      const f = fakeEnv();
+      const onSubmit = await mount(f.env, LANDMARK);
+      await click('Share my location');
+      await act(async () => { f.fail(1); });
+      await pressEnter();
+      expect(onSubmit).toHaveBeenCalledWith({ landmark: '', rung: 'spoken_description' });
+    });
   });
 
   it('never renders a file input, so a gallery photo cannot stand in for a frontage photo', async () => {
