@@ -11,8 +11,9 @@
  */
 
 import { run } from './run';
+import { checkIn } from './run-check-in';
 
-export const flows = { run } as const;
+export const flows = { run, checkIn } as const;
 
 export { FlowRunner } from './FlowRunner';
 export { createFlowsClient } from './client';
@@ -27,6 +28,9 @@ export {
   DEVICE_SIGNALS_CAPABILITY, FLOW_RUNNER_CAPABILITIES,
 } from './device-signals';
 export { LOCATION_CAPABILITY } from './location';
+export { ADDRESS_CAPABILITY } from './address';
+export { CHECK_IN_CAPABILITY, DOOR_PHOTO_CAPABILITY } from './capabilities';
+export type { CheckInLinkOptions, CheckInLinkResult } from './CheckInApp';
 export type { DeviceBinding, ForegroundEnv } from './device-signals';
 export type {
   CameraFacing,
@@ -48,6 +52,7 @@ export type {
   IdTypeOption,
   PendingAction,
   RunFlowOptions,
+  SubjectAddress,
 } from './types';
 export type {
   FlowTheme, ThemePreference,

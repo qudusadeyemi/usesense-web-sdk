@@ -14,9 +14,9 @@
  * component reads the active FlowTheme from context.
  */
 
-import { FacePrimerBody, PrimerFrame, FACE_PRIMER_COPY, type PrimerTokens } from '../components/FacePrimer';
+import { FacePrimerBody, PrimerFrame, FACE_PRIMER_COPY } from '../components/FacePrimer';
 import { collectCaptureSourceEvidence, type CaptureSourceEvidence } from '../capture/capture-source';
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { VerificationCaptureEngine } from '../components/VerificationCaptureEngine';
 import type { CaptureSessionData } from '../types';
 import { createFlowsClient } from './client';
@@ -27,30 +27,25 @@ import {
   type LocationEnv, type LocationState, type PositionFix,
 } from './location';
 import { FRONTAGE_DOCUMENT_TYPE, FRONTAGE_SUBMIT_WAIT_MS, frontageCaptureMethod, prepareFrontagePhoto } from './frontage';
-import { FlowError, type CameraFacing, type CaptureHints, type FlowRunResult, type FlowRunView, type FormField, type IdTypeOption, type InfoAction, type InfoBulletIcon, type PendingAction, type RunFlowOptions } from './types';
+import { FlowError, type CheckInOutcome, type CameraFacing, type CaptureHints, type FlowRunResult, type FlowRunView, type FormField, type IdTypeOption, type InfoAction, type InfoBulletIcon, type PendingAction, type RunFlowOptions } from './types';
 import { assessDocumentFrame, DEFAULT_DOCUMENT_THRESHOLDS, guidanceFor, isCaptureReady } from './capture-quality';
 import { isPdf, pdfFirstPageToJpegBase64 } from './pdf';
-import { injectBrandFonts, LIGHT_THEME, mergeAppearance, useFlowTheme, type FlowAppearance, type FlowTheme } from './theme';
+import { injectBrandFonts, mergeAppearance, useFlowTheme, type FlowAppearance } from './theme';
 import { mergeCopy, txt, type FlowCopy } from './copy';
 import { codeFirstBranding } from './run-branding';
-import { endScreenCopy, endScreenKind, isSettled, resultFor, unsupportedStepCopy } from './run-state';
+import { endScreenCopy, endScreenKind, isSettled, isStepRefusal, resultFor, stepRefusedText, unsupportedStepCopy } from './run-state';
 import { apiV1Base } from '../utils/api-base';
+import { createAddressRunClient, type AddressRunClient } from './address-client';
+import type { AddressDraft } from './address';
+import { AddressSurface } from './AddressSurface';
+import { CheckInSurface } from './CheckInSurface';
+import { DoorSurface } from './DoorSurface';
+import { DOOR_DOCUMENT_TYPE, doorPhotoLimits } from './door';
+import { buildCheckInBody, checkInOutcomeCopy, type CheckInBurst } from './check-in';
+import {
+  Centered, CopyCtx, FieldRow, primerTokens, PrimaryButton, ResultFocus, SecondaryButton, Spinner, ThemeCtx, humanise, normaliseField, useCopy, useTheme, validateFieldValue,
+} from './ui';
 
-// Active theme, provided once at the top of the runner and read by every
-// presentational component via useTheme(). Defaults to LIGHT_THEME so any
-// component rendered outside the provider (defensive) still has tokens.
-const ThemeCtx = createContext<FlowTheme>(LIGHT_THEME);
-function useTheme(): FlowTheme {
-  return useContext(ThemeCtx);
-}
-
-// Active white-label copy, resolved once at the top of the runner (SDK-init
-// copy over server branding copy) and read by every surface via useCopy().
-// Defaults to undefined so each txt() call falls back to its built-in default.
-const CopyCtx = createContext<FlowCopy | undefined>(undefined);
-function useCopy(): FlowCopy | undefined {
-  return useContext(CopyCtx);
-}
 
 export interface FlowRunnerProps {
   options: RunFlowOptions;
@@ -60,6 +55,8 @@ export interface FlowRunnerProps {
 
 export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
   const clientRef = useRef(createFlowsClient(options));
+  // The run-scoped address routes (reference data, consents).
+  const addressApiRef = useRef<AddressRunClient>(createAddressRunClient(options));
   const [view, setView] = useState<FlowRunView | null>(null);
   const [busy, setBusy] = useState(false);
   // Contextual copy shown under the full-page spinner while busy. Set alongside
@@ -77,6 +74,21 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
   // this the descriptors, the fix and the photo would all be lost for one bad
   // field. Cleared as soon as an advance succeeds.
   const locationDraftRef = useRef<{ stepKey: string; draft: LocationDraft } | null>(null);
+  // The same for an address step, for the same reason.
+  const addressDraftRef = useRef<{ stepKey: string; draft: AddressDraft } | null>(null);
+  // The burst of a check-in whose selfie is running: set when the check-in
+  // starts its face capture, read when the capture completes.
+  const checkInBurstRef = useRef<CheckInBurst | null>(null);
+  // What the server decided for the check-in just submitted (`check_in` on
+  // the advance response): shown once, before whatever comes next.
+  const [checkInOutcome, setCheckInOutcome] = useState<CheckInOutcome | null>(null);
+  // A check-in or door submit the server refused (a bad burst, no session, a
+  // busy or ended window): shown on the step it belongs to after a re-read,
+  // instead of ending the run.
+  const [stepNotice, setStepNotice] = useState<{ stepKey: string; text: string } | null>(null);
+  // The view as of the last render, for the advance callback.
+  const viewRef = useRef<FlowRunView | null>(null);
+  viewRef.current = view;
 
   // Resolve the active theme from the merged appearance: the developer's SDK-init
   // `appearance` over the operator's dashboard appearance (branding) over the
@@ -114,10 +126,26 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
     setBusy(true);
     try {
       const next = await clientRef.current.advance(inputs);
+      if (next.check_in && typeof next.check_in.message_key === 'string') setCheckInOutcome(next.check_in);
       locationDraftRef.current = null;
+      addressDraftRef.current = null;
+      setStepNotice(null);
       setView(next);
       setFieldErrors({});
     } catch (e) {
+      // A refused check-in or door submit is the step's to show, not the
+      // run's end: re-read the run and say so on whatever step it is at.
+      const pending = viewRef.current?.flowRun.pendingAction;
+      if (pending?.kind === 'capture' && (pending.capture === 'check_in' || pending.capture === 'door') && isStepRefusal(e)) {
+        try {
+          const fresh = await clientRef.current.get();
+          setStepNotice({ stepKey: fresh.flowRun.cursorStepId ?? '', text: stepRefusedText(e, copyRef.current) });
+          setView(fresh);
+        } catch (e2) {
+          fail(e2);
+        }
+        return;
+      }
       // Server form validation: surface per-field errors inline instead of
       // terminating the run via onError. Other FlowErrors propagate.
       if (e instanceof FlowError && e.code === 'invalid_input' && e.details?.errors) {
@@ -196,6 +224,12 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
         options={options}
         fieldErrors={fieldErrors}
         locationDraftRef={locationDraftRef}
+        addressDraftRef={addressDraftRef}
+        checkInBurstRef={checkInBurstRef}
+        checkInOutcome={checkInOutcome}
+        stepNotice={stepNotice}
+        onCheckInOutcomeSeen={() => setCheckInOutcome(null)}
+        addressApi={addressApiRef.current}
         clientRef={clientRef}
         advance={advance}
         fail={fail}
@@ -215,7 +249,7 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
 // the early returns). Pure presentation + the existing handler wiring; no
 // control-flow changes from the original FlowRunner.
 function RunnerBody({
-  view, busy, busyMessage, busySubtitle, captureSession, options, fieldErrors, locationDraftRef,
+  view, busy, busyMessage, busySubtitle, captureSession, options, fieldErrors, locationDraftRef, addressDraftRef, addressApi, checkInBurstRef, checkInOutcome, stepNotice, onCheckInOutcomeSeen,
   clientRef, advance, fail, setView, setBusy, setBusyMessage, setBusySubtitle, setCaptureSession, onResult,
 }: {
   view: FlowRunView | null;
@@ -226,6 +260,12 @@ function RunnerBody({
   options: RunFlowOptions;
   fieldErrors: Record<string, string>;
   locationDraftRef: React.MutableRefObject<{ stepKey: string; draft: LocationDraft } | null>;
+  addressDraftRef: React.MutableRefObject<{ stepKey: string; draft: AddressDraft } | null>;
+  addressApi: AddressRunClient;
+  checkInBurstRef: React.MutableRefObject<CheckInBurst | null>;
+  checkInOutcome: CheckInOutcome | null;
+  stepNotice: { stepKey: string; text: string } | null;
+  onCheckInOutcomeSeen: () => void;
   clientRef: React.MutableRefObject<ReturnType<typeof createFlowsClient>>;
   advance: (inputs?: Record<string, unknown>) => Promise<void>;
   fail: (err: unknown) => void;
@@ -243,6 +283,25 @@ function RunnerBody({
   // Code first (BRAND-v1): the developer's logo and name over the dashboard's.
   const brand = codeFirstBranding(view.branding, options);
   const primary = t.primary;
+
+  // A check-in just submitted: its result first, in the server's words with
+  // the SDK-44 rule (received and reviewed, never passed), then on.
+  if (checkInOutcome && !busy) {
+    const o = checkInOutcomeCopy(checkInOutcome.result, checkInOutcome.message_key, copy?.checkIn);
+    return (
+      // Cancel means what it means on every other screen: cancel the run.
+      // Continue is the way on.
+      <Frame brand={brand} onCancel={() => {
+        onCheckInOutcomeSeen();
+        void clientRef.current.cancel().then(setView).catch(fail);
+        options.onCancel?.();
+      }}>
+        <ResultFocus title={o.title} subtitle={o.body}>
+          <PrimaryButton color={primary} onClick={onCheckInOutcomeSeen}>{txt(copy?.buttons?.continue, 'Continue')}</PrimaryButton>
+        </ResultFocus>
+      </Frame>
+    );
+  }
 
   // A settled run (terminal, or held for review) shows its end screen, and
   // the result goes back when the person taps Done, as on iOS and Android.
@@ -271,15 +330,24 @@ function RunnerBody({
         // (their capture screen reports userCancelled and the runner cancels).
         onCancel={() => {
           setCaptureSession(null);
+          checkInBurstRef.current = null;
           void clientRef.current.cancel().then(setView).catch(fail);
           options.onCancel?.();
         }}
         onComplete={(result) => {
           const identityId = (result as { identity_id?: string }).identity_id;
           setCaptureSession(null);
+          // A check-in's selfie: submit the burst with the face session
+          // (spec 16.3). Every other face capture advances as before.
+          const burst = checkInBurstRef.current;
+          if (burst) {
+            checkInBurstRef.current = null;
+            void advance(buildCheckInBody(burst, captureSession.session_id));
+            return;
+          }
           void advance({ sessionId: captureSession.session_id, identityId });
         }}
-        onError={(msg) => { setCaptureSession(null); fail(new FlowError('provider_unavailable', msg)); }}
+        onError={(msg) => { setCaptureSession(null); checkInBurstRef.current = null; fail(new FlowError('provider_unavailable', msg)); }}
       />
     );
   }
@@ -304,8 +372,12 @@ function RunnerBody({
         busy={busy}
         fieldErrors={fieldErrors}
         stepKey={stepKey}
+        notice={stepNotice?.stepKey === stepKey ? stepNotice.text : undefined}
         locationDraft={locationDraftRef.current?.stepKey === stepKey ? locationDraftRef.current.draft : undefined}
         onLocationDraft={(draft) => { locationDraftRef.current = { stepKey, draft }; }}
+        addressDraft={addressDraftRef.current?.stepKey === stepKey ? addressDraftRef.current.draft : undefined}
+        onAddressDraft={(draft) => { addressDraftRef.current = { stepKey, draft }; }}
+        addressApi={addressApi}
         // The photo of the building on a location step. Deliberately not the
         // document path below: no loading screen, no advance, and a failure
         // is the surface's to report, never the run's.
@@ -316,13 +388,25 @@ function RunnerBody({
           if (r.status === 'failed' || !r.document_id) throw new FlowError('unknown', r.message ?? 'The photo was not stored');
           return r.document_id;
         }}
+        // A door photo: stored on its own, like the frontage photo, as each
+        // shutter is pressed. The step advances once with the stored ids.
+        onUploadDoor={async (data) => {
+          const r = await clientRef.current.uploadDocument({
+            data, mimeType: 'image/jpeg', side: 'single', documentType: DOOR_DOCUMENT_TYPE, captureMethod: 'camera',
+          });
+          if (r.status === 'failed' || !r.document_id) throw new FlowError('unknown', r.message ?? 'The photo was not stored');
+          return r.document_id;
+        }}
         onCancel={() => void clientRef.current.cancel().then(setView).catch(fail)}
-        onStartFace={async (toolId) => {
+        onStartFace={async (toolId, checkInBurst) => {
           setBusy(true);
+          checkInBurstRef.current = checkInBurst ?? null;
           try {
             // Same-device proof for a Device Trust check earlier in the run (never blocks).
             const deviceBinding = await collectDeviceBinding(collectWebIntegritySignals);
-            const s = await clientRef.current.initSession(toolId, deviceBinding);
+            const s = checkInBurst
+              ? await clientRef.current.initSession(toolId, deviceBinding, 'check_in')
+              : await clientRef.current.initSession(toolId, deviceBinding);
             setCaptureSession({
               session_id: s.session_id, session_token: s.session_token, nonce: s.nonce,
               policy: s.policy as CaptureSessionData['policy'],
@@ -331,7 +415,7 @@ function RunnerBody({
               // Passed through as sent; the capture engine decodes it.
               evidence: (s.evidence as CaptureSessionData['evidence']) ?? null,
             });
-          } catch (e) { fail(e); } finally { setBusy(false); }
+          } catch (e) { checkInBurstRef.current = null; fail(e); } finally { setBusy(false); }
         }}
         onSubmitForm={(values) => void advance(values)}
         onSubmitConsent={() => void advance()}
@@ -381,13 +465,23 @@ interface SurfaceProps {
   fieldErrors: Record<string, string>;
   /** The run's current step, so per-step state never leaks into the next one. */
   stepKey: string;
+  /** Why the server refused the last check-in or door submit on this step. */
+  notice?: string;
   /** What was entered on this location step before a rejected submit. */
   locationDraft?: LocationDraft;
   onLocationDraft: (draft: LocationDraft) => void;
+  /** What was entered on this address step before a rejected submit. */
+  addressDraft?: AddressDraft;
+  onAddressDraft: (draft: AddressDraft) => void;
+  /** The run-scoped address routes. */
+  addressApi: AddressRunClient;
   /** Store a location step's frontage photo (base64 JPEG); resolves to its document id. */
   onUploadFrontage: (base64: string, captureMethod: 'camera' | 'upload') => Promise<string>;
-  onStartFace: (toolId?: string) => void;
-  onSubmitForm: (values: Record<string, string | number | boolean>) => void;
+  /** Store one door photo (base64 JPEG, from the live camera); resolves to its document id. */
+  onUploadDoor: (base64: string) => Promise<string>;
+  /** Start a face capture; with a burst, it is a check-in's selfie. */
+  onStartFace: (toolId?: string, checkInBurst?: CheckInBurst) => void;
+  onSubmitForm: (values: Record<string, unknown>) => void;
   onSubmitConsent: () => void;
   onUploadDocument: (base64: string, mimeType: string, documentType?: string, captureMethod?: 'camera' | 'upload', captureSource?: CaptureSourceEvidence | null) => void;
   /** Surface name for the document camera's capture-source evidence. */
@@ -416,6 +510,46 @@ function Surface(props: SurfaceProps) {
       draft={props.locationDraft}
       onDraft={props.onLocationDraft}
       onUploadFrontage={props.onUploadFrontage}
+      onSubmit={props.onSubmitForm}
+    />;
+  }
+  if (action.kind === 'capture' && action.capture === 'address') {
+    return <AddressSurface
+      key={props.stepKey}
+      action={action}
+      color={props.primary}
+      busy={props.busy}
+      serverErrors={props.fieldErrors}
+      draft={props.addressDraft}
+      onDraft={props.onAddressDraft}
+      api={props.addressApi}
+      onSubmit={props.onSubmitForm}
+      onUnsupported={props.onUnsupported}
+    />;
+  }
+  if (action.kind === 'capture' && action.capture === 'check_in') {
+    return <CheckInSurface
+      key={props.stepKey}
+      color={props.primary}
+      busy={props.busy}
+      api={props.addressApi}
+      notice={props.notice}
+      subjectAddress={action.subject_address}
+      operatorName={action.operator_name}
+      onStartFace={(burst) => props.onStartFace(action.toolId, burst)}
+    />;
+  }
+  if (action.kind === 'capture' && action.capture === 'door') {
+    const limits = doorPhotoLimits(action);
+    return <DoorSurface
+      key={props.stepKey}
+      minPhotos={limits.min}
+      maxPhotos={limits.max}
+      color={props.primary}
+      busy={props.busy}
+      api={props.addressApi}
+      notice={props.notice}
+      onUpload={props.onUploadDoor}
       onSubmit={props.onSubmitForm}
     />;
   }
@@ -479,45 +613,6 @@ function FacePrimer({ color, busy, onStart }: { color: string; busy: boolean; on
   );
 }
 
-// Normalise a heterogeneous fields array: a plain string becomes a minimal
-// FormField (text input with humanised label); a FormField object passes
-// through. Mirrors the server-side normaliseFormFields in the watchtower
-// repo so client and server agree on the rendered shape.
-function normaliseField(entry: string | FormField): FormField {
-  if (typeof entry !== 'string') return entry;
-  return { key: entry, type: 'text', label: humanise(entry), required: true };
-}
-
-/**
- * Client-side echo of the server's form-validation rules (RE2 pattern, length,
- * numeric/date range). The server is still authoritative — these checks just
- * give the subject inline feedback before a round-trip.
- */
-function validateFieldValue(field: FormField, raw: string | boolean): string | null {
-  const required = field.required !== false;
-  const isBlank = typeof raw === 'boolean' ? false : raw === undefined || raw === null || String(raw).trim() === '';
-  if (isBlank) return required ? `${field.label ?? field.key} is required` : null;
-  const v = field.validators ?? {};
-  const fail = (msg: string) => v.error_message ?? msg;
-  if (typeof raw === 'string') {
-    if (v.pattern) {
-      try { if (!new RegExp(v.pattern).test(raw)) return fail(`${field.label ?? field.key} is not in the expected format`); } catch { /* trust server */ }
-    }
-    if (v.min_length !== undefined && raw.length < v.min_length) return fail(`Must be at least ${v.min_length} characters`);
-    if (v.max_length !== undefined && raw.length > v.max_length) return fail(`Must be at most ${v.max_length} characters`);
-  }
-  if (field.type === 'number') {
-    const n = Number(raw);
-    if (Number.isNaN(n)) return fail(`${field.label ?? field.key} must be a number`);
-    if (typeof v.min === 'number' && n < v.min) return fail(`Must be at least ${v.min}`);
-    if (typeof v.max === 'number' && n > v.max) return fail(`Must be at most ${v.max}`);
-  }
-  if (field.type === 'date' && typeof raw === 'string') {
-    if (typeof v.min === 'string' && raw < v.min) return fail(`Must be on or after ${v.min}`);
-    if (typeof v.max === 'string' && raw > v.max) return fail(`Must be on or before ${v.max}`);
-  }
-  return null;
-}
 
 /** What a location step holds when it is submitted: see LocationSurface. */
 export interface LocationDraft {
@@ -1083,87 +1178,6 @@ function FormSurface({ fields, color, busy, serverErrors, onSubmit }: {
   );
 }
 
-function FieldRow({ field, value, error, color, busy, onChange }: {
-  field: FormField; value: string | boolean; error: string | undefined;
-  color: string; busy: boolean; onChange: (v: string | boolean) => void;
-}) {
-  const t = useTheme();
-  const label = field.label ?? humanise(field.key);
-  const required = field.required !== false;
-  const [focused, setFocused] = useState(false);
-  // An error is tied to its control and announced when it appears.
-  const errorId = useId();
-  const invalidProps = error ? { 'aria-invalid': true, 'aria-describedby': errorId } as const : {};
-  const borderColor = error ? t.destructive : focused ? color : t.border;
-  const inputStyle: React.CSSProperties = {
-    padding: '12px 14px', border: `1px solid ${borderColor}`, borderRadius: 12, fontSize: 16, width: '100%', boxSizing: 'border-box',
-    background: t.card, color: t.fg, fontFamily: t.fontBody, outline: 'none',
-    boxShadow: focused && !error ? `0 0 0 3px ${color}33` : 'none', transition: 'border-color 0.15s, box-shadow 0.15s',
-  };
-  const focusProps = {
-    onFocus: () => setFocused(true),
-    onBlur: () => setFocused(false),
-  };
-  const wrap = (input: React.ReactNode) => (
-    <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 14, fontFamily: t.fontBody }}>
-      <span style={{ fontWeight: 600, color: t.fg }}>{label}{required && <span style={{ color: t.destructive }}> *</span>}</span>
-      {input}
-      {field.hint && !error && <span style={{ color: t.muted, fontSize: 12 }}>{field.hint}</span>}
-      {error && <span id={errorId} role="alert" style={{ color: t.destructive, fontSize: 12 }}>{error}</span>}
-    </label>
-  );
-
-  if (field.type === 'country') {
-    return wrap(
-      <select disabled={busy} style={inputStyle} value={(value as string) ?? ''} {...focusProps} {...invalidProps} onChange={(e) => onChange(e.target.value)}>
-        <option value="">{field.placeholder ?? 'Select a country…'}</option>
-        {(field.allowed_countries ?? []).map((iso) => <option key={iso} value={iso}>{iso}</option>)}
-      </select>,
-    );
-  }
-  if (field.type === 'select') {
-    return wrap(
-      <select disabled={busy} style={inputStyle} value={(value as string) ?? ''} {...focusProps} {...invalidProps} onChange={(e) => onChange(e.target.value)}>
-        <option value="">{field.placeholder ?? 'Select…'}</option>
-        {(field.options ?? []).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-      </select>,
-    );
-  }
-  if (field.type === 'checkbox') {
-    return (
-      <label style={{ display: 'flex', alignItems: 'flex-start', gap: 10, fontSize: 14, fontFamily: t.fontBody, background: t.card, border: `1px solid ${t.border}`, borderRadius: 12, padding: '12px 14px' }}>
-        <input type="checkbox" disabled={busy} checked={value === true} style={{ accentColor: color, marginTop: 3, width: 16, height: 16 }}
-          {...invalidProps} onChange={(e) => onChange(e.target.checked)} />
-        <span style={{ flex: 1, color: t.fg }}>
-          {label}{required && <span style={{ color: t.destructive }}> *</span>}
-          {field.hint && !error && <span style={{ display: 'block', color: t.muted, fontSize: 12, marginTop: 2 }}>{field.hint}</span>}
-          {error && <span id={errorId} role="alert" style={{ display: 'block', color: t.destructive, fontSize: 12, marginTop: 2 }}>{error}</span>}
-        </span>
-      </label>
-    );
-  }
-
-  const inputType: React.HTMLInputTypeAttribute = field.type === 'date' ? 'date'
-    : field.type === 'email' ? 'email'
-    : field.type === 'tel' ? 'tel'
-    : field.type === 'number' ? 'number'
-    : 'text';
-  const inputMode: React.HTMLAttributes<HTMLInputElement>['inputMode'] = field.type === 'tel' ? 'tel' : field.type === 'number' ? 'numeric' : undefined;
-  return wrap(
-    <input
-      style={inputStyle}
-      type={inputType}
-      inputMode={inputMode}
-      maxLength={field.validators?.max_length}
-      placeholder={field.placeholder}
-      value={(value as string) ?? ''}
-      {...focusProps}
-      {...invalidProps}
-      onChange={(e) => onChange(e.target.value)}
-      disabled={busy}
-    />,
-  );
-}
 
 /**
  * ID-number capture surface: an ID-type picker (one chip per allowed type, with
@@ -1518,14 +1532,6 @@ function Frame({ brand, onCancel, children }: { brand: FlowRunView['branding']; 
   );
 }
 
-/** FlowTheme -> the shared primer's tokens. */
-function primerTokens(t: FlowTheme, primary: string): PrimerTokens {
-  return {
-    bg: t.bg, fg: t.fg, muted: t.muted, border: t.border, primary, primaryFg: t.primaryFg,
-    fontDisplay: t.fontDisplay, fontBody: t.fontBody, buttonRadius: t.buttonRadius, buttonStyle: t.buttonStyle,
-    backgroundImage: t.backgroundImage,
-  };
-}
 
 function LoadingScreen({ primary, brand, title, subtitle }: { primary: string; brand?: FlowRunView['branding']; title?: string; subtitle?: string }) {
   const t = useTheme();
@@ -1591,56 +1597,3 @@ function Footer({ brand }: { brand: FlowRunView['branding'] }) {
   return <div style={{ padding: 12, textAlign: 'center', fontSize: 11, color: t.muted, fontFamily: t.fontBody }}>Secured by {co}</div>;
 }
 
-function Centered({ title, subtitle, children }: { title: string; subtitle?: string; children?: React.ReactNode }) {
-  const t = useTheme();
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, maxWidth: 380, textAlign: 'center' }}>
-      <h1 style={{ fontSize: 24, fontWeight: 700, margin: 0, color: t.fg, fontFamily: t.fontDisplay, letterSpacing: '-0.01em' }}>{title}</h1>
-      {subtitle && <p style={{ color: t.muted, margin: 0, fontFamily: t.fontBody, fontSize: 15 }}>{subtitle}</p>}
-      {children && <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: '100%' }}>{children}</div>}
-    </div>
-  );
-}
-
-function PrimaryButton({ color, disabled, onClick, children }: { color: string; disabled?: boolean; onClick?: () => void; children: React.ReactNode }) {
-  const t = useTheme();
-  return (
-    <button onClick={onClick} disabled={disabled} type={onClick ? 'button' : 'submit'} style={{
-      background: t.buttonStyle === 'outline' ? 'transparent' : color,
-      color: t.buttonStyle === 'outline' ? color : t.primaryFg,
-      border: t.buttonStyle === 'outline' ? `1.5px solid ${color}` : 'none',
-      borderRadius: t.buttonRadius, padding: '14px 16px',
-      fontSize: 16, fontWeight: 600, fontFamily: t.fontBody, cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.5 : 1, width: '100%',
-    }}>{children}</button>
-  );
-}
-
-function SecondaryButton({ onClick, disabled, children }: { onClick?: () => void; disabled?: boolean; children: React.ReactNode }) {
-  const t = useTheme();
-  return (
-    <button onClick={onClick} disabled={disabled} type="button" style={{
-      background: t.card, color: t.fg, border: `1px solid ${t.border}`, borderRadius: t.buttonRadius, padding: '14px 16px',
-      fontSize: 16, fontWeight: 600, fontFamily: t.fontBody, cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.5 : 1, width: '100%',
-    }}>{children}</button>
-  );
-}
-
-function Spinner({ color }: { color: string }) {
-  const t = useTheme();
-  // A custom loader asset (GIF / animated SVG) overrides the built-in spinner.
-  if (t.loader?.imageUrl) {
-    return <img src={t.loader.imageUrl} alt="Loading" style={{ width: 48, height: 48, objectFit: 'contain' }} />;
-  }
-  return (
-    <div style={{
-      width: 32, height: 32, border: `3px solid ${color}20`, borderTopColor: color,
-      borderRadius: '50%', animation: 'usesense-flow-spin 0.9s linear infinite',
-    }}>
-      <style>{`@keyframes usesense-flow-spin { to { transform: rotate(360deg); } }`}</style>
-    </div>
-  );
-}
-
-function humanise(s: string): string {
-  return s.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/\b\w/g, (c) => c.toUpperCase());
-}

@@ -304,7 +304,7 @@ describe('geolocation options', () => {
 describe('capability', () => {
   it('declares location_v1 with the runner capabilities', () => {
     expect(LOCATION_CAPABILITY).toBe('location_v1');
-    expect(FLOW_RUNNER_CAPABILITIES).toEqual(['device_signals_v1', 'location_v1']);
+    expect(FLOW_RUNNER_CAPABILITIES).toEqual(['device_signals_v1', 'location_v1', 'address_capture_v1']);
   });
 });
 

@@ -26,7 +26,7 @@ describe('flows client', () => {
 
     expect(fetcher).toHaveBeenCalledTimes(1);
     const [url, init] = fetcher.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe('https://api.usesense.ai/v1/sdk/flow-runs/fr_1?caps=device_signals_v1,location_v1');
+    expect(url).toBe('https://api.usesense.ai/v1/sdk/flow-runs/fr_1?caps=device_signals_v1,location_v1,address_capture_v1');
     expect(url).not.toContain('tok_abc');
     expect((init.headers as Record<string, string>).authorization).toBe('Bearer tok_abc');
   });
@@ -83,7 +83,7 @@ describe('flows client', () => {
 
     const [, init] = fetcher.mock.calls[0] as [string, RequestInit];
     expect(init.method).toBe('POST');
-    expect(JSON.parse(init.body as string)).toEqual({ inputs: { document_id: 'doc_1' }, client: { capabilities: ['device_signals_v1', 'location_v1'] } });
+    expect(JSON.parse(init.body as string)).toEqual({ inputs: { document_id: 'doc_1' }, client: { capabilities: ['device_signals_v1', 'location_v1', 'address_capture_v1'] } });
   });
 });
 
@@ -96,9 +96,9 @@ describe('flows client: camera-free Device Trust', () => {
     await client.get();
     await client.advance({});
     const [getUrl] = fetcher.mock.calls[0] as [string, RequestInit];
-    expect(getUrl).toBe('https://api.usesense.ai/v1/sdk/flow-runs/fr_1?caps=device_signals_v1,location_v1');
+    expect(getUrl).toBe('https://api.usesense.ai/v1/sdk/flow-runs/fr_1?caps=device_signals_v1,location_v1,address_capture_v1');
     const [, advInit] = fetcher.mock.calls[1] as [string, RequestInit];
-    expect(JSON.parse(advInit.body as string).client).toEqual({ capabilities: ['device_signals_v1', 'location_v1'] });
+    expect(JSON.parse(advInit.body as string).client).toEqual({ capabilities: ['device_signals_v1', 'location_v1', 'address_capture_v1'] });
   });
 
   it('posts device signals with the nonce', async () => {
@@ -108,7 +108,7 @@ describe('flows client: camera-free Device Trust', () => {
     const [url, init] = fetcher.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('https://api.usesense.ai/v1/sdk/flow-runs/fr_1/device-signals');
     expect(JSON.parse(init.body as string)).toEqual({
-      nonce: 'dn_1', channel_integrity: { webdriver: false }, client: { capabilities: ['device_signals_v1', 'location_v1'] },
+      nonce: 'dn_1', channel_integrity: { webdriver: false }, client: { capabilities: ['device_signals_v1', 'location_v1', 'address_capture_v1'] },
     });
   });
 

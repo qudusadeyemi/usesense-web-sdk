@@ -181,6 +181,67 @@ export type PendingAction =
       /** Descriptors collected alongside the position. Same shape as `fields`. */
       descriptorFields?: (string | FormField)[];
     }
+  /**
+   * The address capture (Human at Address). Sent only to a client that
+   * declared `address_capture_v1`; any other client gets plain form screens.
+   * The web offers typed entry; map search is not built yet.
+   */
+  | {
+      kind: 'capture';
+      capture: 'address';
+      toolId?: string;
+      /** The step's settings. Absent values take the server's defaults. */
+      addressConfig?: {
+        place_type?: 'ask' | 'home' | 'shop';
+        countries?: string[];
+        entry_modes?: ('map' | 'typed')[];
+        here_now?: 'offer' | 'require' | 'off';
+      };
+    }
+  /**
+   * A check-in at the address: a location reading, then a selfie through the
+   * existing face capture. Sent only to a client that declared `check_in_v1`,
+   * which the web does only where it can open the camera.
+   */
+  | {
+      kind: 'capture';
+      capture: 'check_in';
+      toolId?: string;
+      /** The residency window the check-in counts for. */
+      window_id?: string;
+      /**
+       * The slot it must fall in, and whether it is unannounced (RE-24).
+       * `attestation_nonce` is for native SDKs; a browser cannot attest, so
+       * the web accepts it and ignores it (and the server does not send it to
+       * web clients).
+       */
+      checkInConfig?: {
+        slot?: { opens_at: string; closes_at: string }; unannounced?: boolean; expires_at?: string;
+        attestation_nonce?: string; attestation_nonce_expires_at?: string;
+      };
+      /**
+       * Whose address this check-in is for, in short form: the area typed and
+       * the deepest region picked, never the street or a point. Shown on the
+       * explanation. Either part may be missing.
+       */
+      subject_address?: SubjectAddress | null;
+      /** The operator's display name, shown on the explanation. */
+      operator_name?: string | null;
+    }
+  /**
+   * Photos of the front door or shop front, taken with the in-page camera.
+   * Sent only to a client that declared `door_photo_v1`, which the web does
+   * only where it can open the camera.
+   */
+  | {
+      kind: 'capture';
+      capture: 'door';
+      toolId?: string;
+      /** Photos needed, 1 by default. */
+      min_photos?: number;
+      /** Photos allowed, 3 by default. */
+      max_photos?: number;
+    }
   /** Device Trust with no camera: post the device's signals with `nonce`. */
   | { kind: 'capture'; capture: 'device'; toolId?: string; nonce?: string }
   | {
@@ -219,6 +280,21 @@ export interface IdTypeOption {
   numeric?: boolean;
 }
 
+/** The check-in result an advance returns beside the run view (haa-phase1-contract.md). */
+export interface CheckInOutcome {
+  result: string;
+  unit_date?: string | null;
+  message_key: string;
+}
+
+/** The door checks an advance returns beside the run view, once the server has them. */
+export interface DoorOutcome {
+  outcome: string;
+  checks?: Record<string, unknown>;
+  message_key: string;
+  rescan_allowed?: boolean;
+}
+
 export interface FlowRunView {
   flowRun: {
     id: string;
@@ -229,6 +305,10 @@ export interface FlowRunView {
     pendingAction: PendingAction | null;
   };
   definitionSteps: Array<{ id: string; type: string; label: string; toolId?: string }>;
+  /** Present on the advance that submitted a check-in: what the server decided. */
+  check_in?: CheckInOutcome;
+  /** Present on the advance that submitted door photos, when the server has checks. */
+  door?: DoorOutcome;
   stepRuns: Array<Record<string, unknown>>;
   branding: {
     display_name: string;
@@ -273,6 +353,12 @@ export type FlowErrorCode =
 /** One per-field error returned by the server on a 422 invalid_input response. */
 export interface FormFieldError { field_key: string; message: string }
 
+/** The short form of a subject's claimed address (contract, "Progress"). */
+export interface SubjectAddress {
+  area?: string | null;
+  region: string;
+}
+
 export class FlowError extends Error {
   readonly code: FlowErrorCode;
   /** Optional server-side error code passed through verbatim. */
@@ -280,12 +366,15 @@ export class FlowError extends Error {
   /** Populated when code === 'invalid_input'. Mirrors the server's
    *  `details.errors` array so the SDK can highlight each offending field. */
   readonly details?: { errors?: FormFieldError[] };
-  constructor(code: FlowErrorCode, message: string, serverCode?: string, details?: { errors?: FormFieldError[] }) {
+  /** The HTTP status of the refused request, when there was one. */
+  readonly status?: number;
+  constructor(code: FlowErrorCode, message: string, serverCode?: string, details?: { errors?: FormFieldError[] }, status?: number) {
     super(message);
     this.name = 'FlowError';
     this.code = code;
     this.serverCode = serverCode;
     this.details = details;
+    this.status = status;
   }
 }
 

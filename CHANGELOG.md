@@ -36,12 +36,99 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Form fields mark an invalid value with `aria-invalid`, point it at its
   message with `aria-describedby`, and announce the message.
 
+- **Address capture step** (`address` kind, capability `address_capture_v1`,
+  exported as `ADDRESS_CAPABILITY` and part of `FLOW_RUNNER_CAPABILITIES`).
+  Typed entry: kind of place, country, a searchable picker per region level
+  fed by the run's `address/profiles` and `address/regions` routes, the
+  typed fields with sanity hints that never block, a shop's opening hours,
+  and "Are you at this address now?" (default no), which hands over to the
+  location step. The confirm screen records the `address.claim` consent.
+  Map search is not built yet.
+- **Check-in step** (`check_in` kind, `check_in_v1`, exported as
+  `CHECK_IN_CAPABILITY`): a location burst, then the selfie through the
+  existing face capture, submitted as exactly `{burst, session_id}`, the
+  burst being `{burst_id, readings}` (sent with `readings: []` when nothing
+  was read; readings older than 60 s at the end of the burst are dropped).
+  The person is told at the start that a browser check-in is reviewed by a
+  person, and the `check_in` result on the advance response is shown next,
+  as received and reviewed, never as passed. `FlowRunView` gains the
+  optional `check_in` and `door` fields.
+- **Door photo step** (`door` kind, `door_photo_v1`, exported as
+  `DOOR_PHOTO_CAPABILITY`): one to three photos from the in-page camera,
+  960 px JPEG, each tied to a location burst, advanced with
+  `{capability: 'photo', photos: [{document_id, captured_at, burst}]}`, or
+  `photos: []` and `camera_error` (`denied` or `unavailable`) when the camera
+  could not open. Honours the step's `min_photos` and `max_photos`.
+- `check_in_v1` and `door_photo_v1` are declared only where the camera can
+  open: https, `getUserMedia`, and a permissions policy that allows
+  `camera`. A cross-origin iframe needs `allow="camera; geolocation"`.
+- **`flows.checkIn(options)`**: a check-in opened from a prompt link. Reads
+  and removes the one-time exchange code from the page address, swaps it for
+  a token kept in memory only (`POST /v1/address/tokens/exchange` with
+  `{code, binding}`, a random id per page), and runs the check-in under the
+  window's routes. A prompt with no window is refused. New types
+  `CheckInLinkOptions` and `CheckInLinkResult`. It resolves with
+  `{received, messageKey}` only, never the server's raw result: a browser
+  check-in is reviewed before it counts, so read the outcome on your
+  backend. The code leaves the address bar before anything is drawn, also
+  when `link` is the page's own address; put the parameters in the
+  fragment (`#code=`), which never reaches server logs. The selfie runs in
+  the environment the window's init-session names.
+- The in-run check-in explanation says whose address it is for when the
+  step carries `subject_address` (`{area?, region}`) and `operator_name`:
+  "Checking in for your address in Ikeja, Lagos, for XYZ Bank." A missing
+  part is left out. `flows.checkIn` shows the same line, read from the
+  token exchange answer, so opening a link starts no face session (the
+  session is started at "Continue to selfie", as before). The init-session
+  answer's copy of the fields is used only when the exchange did not send
+  them. `InitSessionResponse` gains the optional `subject_address` and
+  `operator_name`. New exported type `SubjectAddress`; the `check_in`
+  member of `PendingAction` gains the optional `subject_address`,
+  `operator_name`, `checkInConfig.attestation_nonce` and
+  `checkInConfig.attestation_nonce_expires_at`. A browser cannot attest: the
+  web ignores the nonce and never sends `attestation`, so a web check-in is
+  tier `none` and is reviewed, as the screens already say.
+- Check-in and door bursts send `lat` and `lng` rounded to 6 decimals and
+  `accuracy_m` to 1, the precision every client sends (contract,
+  "Attestation"). The web still sends no attestation.
+- Prompt links are on each organisation's own scheme
+  (`<deep_link_scheme>://prompt?...`); the shared `usesense-address`
+  scheme is gone. `flows.checkIn` reads the parameters whatever the scheme
+  and exchanges with `{code, binding}`, never `scheme` (native only).
+- A check-in refused with 403 `consent_required`, 422 `session_invalid` or
+  409 `session_used` records nothing: in a run and from a link the person
+  is taken back to the start of the check-in, which records the consent
+  again and starts a new face session. From a link, 429 `rate_limited`
+  (six sessions per window per day) says to try again tomorrow.
+  `FlowCopy.checkIn` gains `forPlaceAndOperator`, `forPlace`, `forOperator`
+  and `rateLimited`.
+- A check-in or door submit the server refuses (422 with no field errors,
+  `bad_burst`, `session_required`, any 409 or 410) stays on its step with a
+  message, after a re-read of the run, instead of ending the run; the door
+  screen goes back to the live camera. `FlowError` gains an optional
+  `status` (the HTTP status), and `InitSessionResponse` an optional
+  `environment`.
+- The door step says the location is read with each photo, asks for the
+  location after its explanation and before the camera, closes each
+  photo's location burst within 10 s of its shutter, and offers "Continue
+  without photos" (sent as `photos: []`, `camera_error: "unavailable"`) when
+  uploads keep failing.
+- Each new step asks for consent on its own screen before any browser
+  prompt and links to "What's collected and how to stop".
+- `FlowCopy.address`, `FlowCopy.checkIn`, `FlowCopy.door` and
+  `FlowCopy.consent` for the new screens' wording, and
+  `FlowCopy.errors.stepRefused` for a refused check-in or door submit.
+- `FlowsClient.initSession` takes an optional third argument, `purpose`
+  (`'check_in'`), sent as `purpose` on init-session.
+
 ### Changed
 
-- **The exported `PendingAction` union gains a member**, the `location`
-  capture. This is source-breaking for code that switches over
-  `PendingAction` exhaustively with a `never` check: add a case for
-  `capture: 'location'`. Nothing changes at runtime.
+- **The exported `PendingAction` union gains members**, the `location`,
+  `address`, `check_in` and `door` captures. This is source-breaking for
+  code that switches over `PendingAction` exhaustively with a `never` check:
+  add a case for each new `capture` value. Nothing changes at runtime.
+- `?caps=` and `client.capabilities` now also carry `address_capture_v1`,
+  and `check_in_v1` and `door_photo_v1` where the camera can open.
 
 ### Notes
 

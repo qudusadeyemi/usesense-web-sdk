@@ -11,8 +11,9 @@
  */
 
 import { SDK_CAPABILITIES } from '../capture/step-up-round';
-import { FLOW_RUNNER_CAPABILITIES, type DeviceBinding } from './device-signals';
-import { FlowError, type FlowRunView } from './types';
+import type { DeviceBinding } from './device-signals';
+import { runnerCapabilities } from './capabilities';
+import { FlowError, type FlowRunView, type SubjectAddress } from './types';
 import { resolveClientContext } from '../client-context';
 import { apiOrigin } from '../utils/api-base';
 
@@ -27,6 +28,19 @@ export interface InitSessionResponse {
   geometric_coherence: unknown;
   /** EVIDENCE-v1 block (optional; older servers never send it). */
   evidence?: unknown;
+  /**
+   * The session's environment. Sent by the out-of-run check-in init-session
+   * (contract, "Out of a run"), where no run view says it; the in-run route
+   * does not send it.
+   */
+  environment?: 'sandbox' | 'production';
+  /**
+   * Out of a run only: whose address the check-in is for, in short form
+   * (contract, "Progress"), and the operator's display name. Either may be
+   * null.
+   */
+  subject_address?: SubjectAddress | null;
+  operator_name?: string | null;
 }
 
 export interface UploadDocumentResponse {
@@ -48,9 +62,10 @@ export interface FlowsClient {
   /**
    * Start a face capture. `deviceBinding` (the device fingerprint inputs) lets
    * the server reuse a Device Trust check from earlier in the run only when it
-   * came from this device.
+   * came from this device. `purpose` marks the selfie of a check-in (spec
+   * 8.9, SDK-32); omitted for every other face capture.
    */
-  initSession(toolId?: string, deviceBinding?: DeviceBinding | null): Promise<InitSessionResponse>;
+  initSession(toolId?: string, deviceBinding?: DeviceBinding | null, purpose?: 'check_in'): Promise<InitSessionResponse>;
   uploadDocument(payload: {
     data: string;
     mimeType: string;
@@ -106,18 +121,19 @@ export interface FlowsClientOptions {
  * Translates the server's HTTP/JSON error envelope into the SDK's FlowError
  * taxonomy. Anything we cannot recognise becomes FlowError('unknown', …).
  */
-async function readError(res: Response): Promise<FlowError> {
+export async function readError(res: Response): Promise<FlowError> {
   let body: { error?: string; code?: string; details?: { errors?: { field_key: string; message: string }[] } } = {};
   try { body = await res.json(); } catch { /* non-JSON body */ }
   const code = body.code ?? '';
   const message = body.error ?? `Request failed with status ${res.status}`;
-  if (res.status === 401 || code === 'token_expired') return new FlowError('token_expired', message, code);
-  if (res.status === 403 || code === 'forbidden') return new FlowError('token_invalid', message, code);
+  const st = res.status;
+  if (st === 401 || code === 'token_expired') return new FlowError('token_expired', message, code, undefined, st);
+  if (st === 403 || code === 'forbidden') return new FlowError('token_invalid', message, code, undefined, st);
   // 422 invalid_input — preserve details.errors so the runner can highlight
   // each offending field inline instead of failing the whole run.
-  if (code === 'invalid_input') return new FlowError('invalid_input', message, code, body.details);
-  if (res.status >= 500 || code === 'provider_unavailable' || code === 'internal') return new FlowError('provider_unavailable', message, code);
-  return new FlowError('unknown', message, code);
+  if (code === 'invalid_input') return new FlowError('invalid_input', message, code, body.details, st);
+  if (st >= 500 || code === 'provider_unavailable' || code === 'internal') return new FlowError('provider_unavailable', message, code, undefined, st);
+  return new FlowError('unknown', message, code, undefined, st);
 }
 
 export function createFlowsClient(opts: FlowsClientOptions): FlowsClient {
@@ -152,24 +168,28 @@ export function createFlowsClient(opts: FlowsClientOptions): FlowsClient {
     return (await res.json()) as T;
   }
 
+  // Read once per run: what this page can complete does not change mid-run.
+  const capabilities = runnerCapabilities();
   return {
     // Both declare every capability: device_signals_v1 so a Device Trust step
     // is served as a device capture rather than settled from the network
-    // alone, location_v1 so a location step is served at all.
-    get: () => send<FlowRunView>({ method: 'GET', suffix: `?caps=${FLOW_RUNNER_CAPABILITIES.join(',')}` }),
-    advance: (inputs) => send<FlowRunView>({ method: 'POST', suffix: '/advance', body: { inputs, client: { capabilities: FLOW_RUNNER_CAPABILITIES } } }),
+    // alone, location_v1 so a location step is served at all, and the Human
+    // at Address kinds this page can complete (capabilities.ts).
+    get: () => send<FlowRunView>({ method: 'GET', suffix: `?caps=${capabilities.join(',')}` }),
+    advance: (inputs) => send<FlowRunView>({ method: 'POST', suffix: '/advance', body: { inputs, client: { capabilities } } }),
     submitDeviceSignals: (nonce, channelIntegrity) => send<FlowRunView>({
       method: 'POST', suffix: '/device-signals',
-      body: { nonce, channel_integrity: channelIntegrity, client: { capabilities: FLOW_RUNNER_CAPABILITIES } },
+      body: { nonce, channel_integrity: channelIntegrity, client: { capabilities } },
     }),
     cancel: () => send<FlowRunView>({ method: 'POST', suffix: '/cancel' }),
-    initSession: (toolId, deviceBinding) => send<InitSessionResponse>({
+    initSession: (toolId, deviceBinding, purpose) => send<InitSessionResponse>({
       method: 'POST', suffix: '/init-session',
       body: {
         ...(toolId ? { toolId } : {}),
         client_context: resolveClientContext(clientContext),
         capabilities: SDK_CAPABILITIES,
         ...(deviceBinding ? { device_binding: deviceBinding } : {}),
+        ...(purpose ? { purpose } : {}),
       },
     }),
     uploadDocument: (payload) => send<UploadDocumentResponse>({ method: 'POST', suffix: '/documents', body: payload }),

@@ -57,6 +57,65 @@ export interface FlowCopy {
     frontageUploading?: string; frontageDone?: string; frontageFailed?: string;
   };
 
+  /**
+   * The address capture (Human at Address, `address` kind): typed entry,
+   * region pickers, the shop's hours, "Are you there now?" and the confirm
+   * screen. The nudge keys are the sanity hints shown under a field; they
+   * advise and never block.
+   */
+  address?: {
+    title?: string; subtitle?: string;
+    placeTypeQuestion?: string; placeHome?: string; placeShop?: string; placeBoth?: string;
+    country?: string; regionSearch?: string; regionLoading?: string; regionUnavailable?: string;
+    street?: string; number?: string; area?: string; landmark?: string; directions?: string; directionsHint?: string;
+    hoursTitle?: string; hoursHint?: string; openOn?: string; opensAt?: string; closesAt?: string;
+    hereNowQuestion?: string; hereNowNo?: string; hereNowYes?: string; hereNowRequired?: string;
+    review?: string; confirmTitle?: string; confirmNext?: string; confirmNextHereNow?: string; consent?: string;
+    submit?: string; edit?: string; mapOnly?: string;
+    nudgeTooFewLetters?: string; nudgeKeyboardRun?: string; nudgeRepeated?: string; nudgeFewVowels?: string;
+    nudgePlaceholder?: string; nudgeDigitsOnly?: string; nudgeLandmarkWithoutArea?: string;
+  };
+
+  /**
+   * The check-in (`check_in` kind and a check-in opened from a link): the
+   * explanation, the location reading and the result. `reviewNotice` tells a
+   * browser user at the start that a check-in from a browser is reviewed by a
+   * person (spec SDK-44); `recorded` is what they see at the end.
+   */
+  checkIn?: {
+    title?: string; subtitle?: string; reviewNotice?: string; start?: string;
+    locating?: string; located?: string; noLocation?: string; continueToSelfie?: string;
+    recorded?: string; recordedBody?: string; notAtPlace?: string; faceFailed?: string; outOfSlot?: string;
+    alreadyCounted?: string; windowEnded?: string; linkInvalid?: string; notACheckIn?: string; opening?: string;
+    /** Whose address: `{place}` is "area, region", `{operator}` the operator's name. */
+    forPlaceAndOperator?: string; forPlace?: string; forOperator?: string;
+    /** Out of a run: the day's check-in sessions are used up (429). */
+    rateLimited?: string;
+  };
+
+  /**
+   * The door photo (`door` kind): the explanation, the camera's framing line,
+   * the review of the photos taken.
+   */
+  door?: {
+    title?: string; subtitle?: string; start?: string; framing?: string;
+    shutter?: string; takeAnother?: string; retake?: string; usePhotos?: string;
+    cameraBlocked?: string; cameraFailed?: string; uploading?: string; uploadFailed?: string;
+    accuracy?: string; noLocation?: string; photoCount?: string; photoAlt?: string; skip?: string;
+    locationAsk?: string; finishingLocation?: string; opening?: string;
+  };
+
+  /**
+   * "What's collected and how to stop" (spec PR-4). Purpose names are
+   * overridden through `help`, keyed by the server's copy key, for example
+   * `help['consent.check_in']`.
+   */
+  consent?: {
+    whatsCollected?: string; loading?: string; loadFailed?: string;
+    stop?: string; stopping?: string; stopped?: string; stopFailed?: string;
+    stateGranted?: string; stateWithdrawn?: string; stateNotAsked?: string;
+  };
+
   /** Document capture surfaces. */
   document?: {
     selectTitle?: string; selectBody?: string;
@@ -88,6 +147,8 @@ export interface FlowCopy {
     documentIncomplete?: string;
     /** Body of the screen shown for a step this SDK version cannot show. */
     unsupportedStep?: string;
+    /** Shown on a check-in or door step the server refused, which can be tried again. */
+    stepRefused?: string;
   };
 
   /** Privacy / consent disclosures shown to the subject. */
@@ -132,6 +193,10 @@ export function mergeCopy(high: FlowCopy | undefined, low: FlowCopy | undefined)
     loading: mergeGroup(high.loading, low.loading),
     face: mergeGroup(high.face, low.face),
     location: mergeGroup(high.location, low.location),
+    address: mergeGroup(high.address, low.address),
+    checkIn: mergeGroup(high.checkIn, low.checkIn),
+    door: mergeGroup(high.door, low.door),
+    consent: mergeGroup(high.consent, low.consent),
     document: mergeGroup(high.document, low.document),
     form: mergeGroup(high.form, low.form),
     idNumber: mergeGroup(high.idNumber, low.idNumber),
