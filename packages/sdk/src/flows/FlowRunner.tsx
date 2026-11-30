@@ -35,6 +35,9 @@ import { mergeCopy, txt, type FlowCopy } from './copy';
 import { codeFirstBranding } from './run-branding';
 import { endScreenCopy, endScreenKind, isSettled, resultFor, unsupportedStepCopy } from './run-state';
 import { apiV1Base } from '../utils/api-base';
+import { createAddressRunClient, type AddressRunClient } from './address-client';
+import type { AddressDraft } from './address';
+import { AddressSurface } from './AddressSurface';
 import {
   Centered, CopyCtx, FieldRow, PrimaryButton, SecondaryButton, Spinner, ThemeCtx, humanise, normaliseField, useCopy, useTheme, validateFieldValue,
 } from './ui';
@@ -48,6 +51,8 @@ export interface FlowRunnerProps {
 
 export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
   const clientRef = useRef(createFlowsClient(options));
+  // The run-scoped address routes (reference data, consents).
+  const addressApiRef = useRef<AddressRunClient>(createAddressRunClient(options));
   const [view, setView] = useState<FlowRunView | null>(null);
   const [busy, setBusy] = useState(false);
   // Contextual copy shown under the full-page spinner while busy. Set alongside
@@ -65,6 +70,8 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
   // this the descriptors, the fix and the photo would all be lost for one bad
   // field. Cleared as soon as an advance succeeds.
   const locationDraftRef = useRef<{ stepKey: string; draft: LocationDraft } | null>(null);
+  // The same for an address step, for the same reason.
+  const addressDraftRef = useRef<{ stepKey: string; draft: AddressDraft } | null>(null);
 
   // Resolve the active theme from the merged appearance: the developer's SDK-init
   // `appearance` over the operator's dashboard appearance (branding) over the
@@ -103,6 +110,7 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
     try {
       const next = await clientRef.current.advance(inputs);
       locationDraftRef.current = null;
+      addressDraftRef.current = null;
       setView(next);
       setFieldErrors({});
     } catch (e) {
@@ -184,6 +192,8 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
         options={options}
         fieldErrors={fieldErrors}
         locationDraftRef={locationDraftRef}
+        addressDraftRef={addressDraftRef}
+        addressApi={addressApiRef.current}
         clientRef={clientRef}
         advance={advance}
         fail={fail}
@@ -203,7 +213,7 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
 // the early returns). Pure presentation + the existing handler wiring; no
 // control-flow changes from the original FlowRunner.
 function RunnerBody({
-  view, busy, busyMessage, busySubtitle, captureSession, options, fieldErrors, locationDraftRef,
+  view, busy, busyMessage, busySubtitle, captureSession, options, fieldErrors, locationDraftRef, addressDraftRef, addressApi,
   clientRef, advance, fail, setView, setBusy, setBusyMessage, setBusySubtitle, setCaptureSession, onResult,
 }: {
   view: FlowRunView | null;
@@ -214,6 +224,8 @@ function RunnerBody({
   options: RunFlowOptions;
   fieldErrors: Record<string, string>;
   locationDraftRef: React.MutableRefObject<{ stepKey: string; draft: LocationDraft } | null>;
+  addressDraftRef: React.MutableRefObject<{ stepKey: string; draft: AddressDraft } | null>;
+  addressApi: AddressRunClient;
   clientRef: React.MutableRefObject<ReturnType<typeof createFlowsClient>>;
   advance: (inputs?: Record<string, unknown>) => Promise<void>;
   fail: (err: unknown) => void;
@@ -294,6 +306,9 @@ function RunnerBody({
         stepKey={stepKey}
         locationDraft={locationDraftRef.current?.stepKey === stepKey ? locationDraftRef.current.draft : undefined}
         onLocationDraft={(draft) => { locationDraftRef.current = { stepKey, draft }; }}
+        addressDraft={addressDraftRef.current?.stepKey === stepKey ? addressDraftRef.current.draft : undefined}
+        onAddressDraft={(draft) => { addressDraftRef.current = { stepKey, draft }; }}
+        addressApi={addressApi}
         // The photo of the building on a location step. Deliberately not the
         // document path below: no loading screen, no advance, and a failure
         // is the surface's to report, never the run's.
@@ -372,10 +387,15 @@ interface SurfaceProps {
   /** What was entered on this location step before a rejected submit. */
   locationDraft?: LocationDraft;
   onLocationDraft: (draft: LocationDraft) => void;
+  /** What was entered on this address step before a rejected submit. */
+  addressDraft?: AddressDraft;
+  onAddressDraft: (draft: AddressDraft) => void;
+  /** The run-scoped address routes. */
+  addressApi: AddressRunClient;
   /** Store a location step's frontage photo (base64 JPEG); resolves to its document id. */
   onUploadFrontage: (base64: string, captureMethod: 'camera' | 'upload') => Promise<string>;
   onStartFace: (toolId?: string) => void;
-  onSubmitForm: (values: Record<string, string | number | boolean>) => void;
+  onSubmitForm: (values: Record<string, unknown>) => void;
   onSubmitConsent: () => void;
   onUploadDocument: (base64: string, mimeType: string, documentType?: string, captureMethod?: 'camera' | 'upload', captureSource?: CaptureSourceEvidence | null) => void;
   /** Surface name for the document camera's capture-source evidence. */
@@ -405,6 +425,20 @@ function Surface(props: SurfaceProps) {
       onDraft={props.onLocationDraft}
       onUploadFrontage={props.onUploadFrontage}
       onSubmit={props.onSubmitForm}
+    />;
+  }
+  if (action.kind === 'capture' && action.capture === 'address') {
+    return <AddressSurface
+      key={props.stepKey}
+      action={action}
+      color={props.primary}
+      busy={props.busy}
+      serverErrors={props.fieldErrors}
+      draft={props.addressDraft}
+      onDraft={props.onAddressDraft}
+      api={props.addressApi}
+      onSubmit={props.onSubmitForm}
+      onUnsupported={props.onUnsupported}
     />;
   }
   if (action.kind === 'capture' && action.capture === 'id_number') {

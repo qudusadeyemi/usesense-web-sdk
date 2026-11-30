@@ -181,6 +181,35 @@ export type PendingAction =
       /** Descriptors collected alongside the position. Same shape as `fields`. */
       descriptorFields?: (string | FormField)[];
     }
+  /**
+   * The address capture (Human at Address). Sent only to a client that
+   * declared `address_capture_v1`; any other client gets plain form screens.
+   * The web offers typed entry; map search is not built yet.
+   */
+  | {
+      kind: 'capture';
+      capture: 'address';
+      toolId?: string;
+      /** The step's settings. Absent values take the server's defaults. */
+      addressConfig?: {
+        place_type?: 'ask' | 'home' | 'shop';
+        countries?: string[];
+        entry_modes?: ('map' | 'typed')[];
+        here_now?: 'offer' | 'require' | 'off';
+      };
+    }
+  /**
+   * A check-in at the address: a location reading, then a selfie through the
+   * existing face capture. Sent only to a client that declared `check_in_v1`,
+   * which the web does only where it can open the camera.
+   */
+  | { kind: 'capture'; capture: 'check_in'; toolId?: string }
+  /**
+   * Photos of the front door or shop front, taken with the in-page camera.
+   * Sent only to a client that declared `door_photo_v1`, which the web does
+   * only where it can open the camera.
+   */
+  | { kind: 'capture'; capture: 'door'; toolId?: string }
   /** Device Trust with no camera: post the device's signals with `nonce`. */
   | { kind: 'capture'; capture: 'device'; toolId?: string; nonce?: string }
   | {

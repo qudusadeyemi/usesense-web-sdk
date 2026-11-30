@@ -10,6 +10,7 @@
  */
 
 import { LOCATION_CAPABILITY } from './location';
+import { ADDRESS_CAPABILITY } from './address';
 
 export const DEVICE_SIGNALS_CAPABILITY = 'device_signals_v1';
 
@@ -18,8 +19,13 @@ export const DEVICE_SIGNALS_CAPABILITY = 'device_signals_v1';
  * `client.capabilities` on every POST and comma-separated in `?caps=` on
  * load. The server sends a capture kind only to a client that declared it,
  * so each new kind adds its string here.
+ *
+ * These are the kinds every browser can complete. The address kind is typed
+ * entry only and needs nothing from the device. The camera kinds (check-in,
+ * door photo) are added per page by `runnerCapabilities`, only where the
+ * camera can open.
  */
-export const FLOW_RUNNER_CAPABILITIES: string[] = [DEVICE_SIGNALS_CAPABILITY, LOCATION_CAPABILITY];
+export const FLOW_RUNNER_CAPABILITIES: string[] = [DEVICE_SIGNALS_CAPABILITY, LOCATION_CAPABILITY, ADDRESS_CAPABILITY];
 
 /**
  * Server codes after which the run should be re-read instead of failing: the

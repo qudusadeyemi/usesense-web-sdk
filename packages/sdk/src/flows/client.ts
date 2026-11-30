@@ -106,7 +106,7 @@ export interface FlowsClientOptions {
  * Translates the server's HTTP/JSON error envelope into the SDK's FlowError
  * taxonomy. Anything we cannot recognise becomes FlowError('unknown', …).
  */
-async function readError(res: Response): Promise<FlowError> {
+export async function readError(res: Response): Promise<FlowError> {
   let body: { error?: string; code?: string; details?: { errors?: { field_key: string; message: string }[] } } = {};
   try { body = await res.json(); } catch { /* non-JSON body */ }
   const code = body.code ?? '';
