@@ -20,6 +20,7 @@ import {
   LOCATION_MAX_SAMPLE_MS,
   LOCATION_PROMPT_WATCHDOG_MS,
   queryLocationPermission,
+  RESERVED_LOCATION_KEYS,
   sampleBestFix,
   samplingWindowMs,
   stateForGeolocationError,
@@ -83,6 +84,9 @@ describe('submit payload (frozen wire shape)', () => {
     // evidence class and does not have to infer one from the platform.
     const out = buildLocationInputs({ fix: LAGOS, descriptors: {}, requestedRung: 'at_the_door' });
     expect(out.attested).toBe(false);
+    // Literally false whenever a position goes, whatever else is supplied.
+    const loud = buildLocationInputs({ fix: LAGOS, descriptors: { attested: true }, frontageDocumentId: 'doc_1' });
+    expect(loud.attested).toStrictEqual(false);
   });
 
   it('rounds accuracy to whole metres', () => {
@@ -100,10 +104,37 @@ describe('submit payload (frozen wire shape)', () => {
     expect(out.rung).toBe('at_the_door');
   });
 
-  it('carries a frontage document id through untouched when one is supplied', () => {
-    const out = buildLocationInputs({ fix: LAGOS, descriptors: { frontage_document_id: 'doc_1' } });
+  it('sends the frontage document id only through its own argument', () => {
+    const out = buildLocationInputs({ fix: LAGOS, descriptors: DESCRIPTORS, frontageDocumentId: ' doc_1 ' });
     expect(out.frontage_document_id).toBe('doc_1');
     expect(out.rung).toBe('at_the_door');
+    // With no photo the key is absent, never empty.
+    for (const none of [undefined, null, '', '  ']) {
+      expect('frontage_document_id' in buildLocationInputs({ fix: LAGOS, descriptors: {}, frontageDocumentId: none })).toBe(false);
+    }
+  });
+
+  it('sends the frontage document id with no fix too', () => {
+    expect(buildLocationInputs({ fix: null, descriptors: {}, frontageDocumentId: 'doc_1' }))
+      .toEqual({ frontage_document_id: 'doc_1', rung: 'spoken_description' });
+  });
+
+  it('never lets a descriptor field stand in for a wire key', () => {
+    const hostile = {
+      latitude: 1, longitude: 2, accuracy_m: 3, attested: true, rung: 'agent_visit',
+      frontage_document_id: 'doc_from_a_field', lat: 4, lng: 5, accuracyM: 6,
+      landmark: 'behind the market',
+    };
+    expect([...RESERVED_LOCATION_KEYS].sort()).toEqual(Object.keys(hostile).filter((k) => k !== 'landmark').sort());
+    // With a fix: the reading's own values, and nothing from the fields.
+    expect(buildLocationInputs({ fix: LAGOS, descriptors: hostile })).toEqual({
+      landmark: 'behind the market',
+      latitude: 6.4281, longitude: 3.4219, accuracy_m: 24, attested: false, rung: 'at_the_door',
+    });
+    // Without one: no coordinates at all, and no attested flag.
+    expect(buildLocationInputs({ fix: null, descriptors: hostile })).toEqual({
+      landmark: 'behind the market', rung: 'spoken_description',
+    });
   });
 });
 

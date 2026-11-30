@@ -137,6 +137,15 @@ export function stateForGeolocationError(code: number): Extract<LocationState, '
 }
 
 /**
+ * Keys a descriptor field may never use: the wire keys of the reading itself,
+ * and the names this file gives the same values internally.
+ */
+export const RESERVED_LOCATION_KEYS: ReadonlySet<string> = new Set([
+  'latitude', 'longitude', 'accuracy_m', 'attested', 'rung', 'frontage_document_id',
+  'lat', 'lng', 'accuracyM',
+]);
+
+/**
  * Build the exact `inputs` payload for an advance call.
  *
  * Two rules from the contract are enforced here and not trusted to the
@@ -149,13 +158,27 @@ export function stateForGeolocationError(code: number): Extract<LocationState, '
  *   `attested` is always false. The web platform has no attestation
  *   primitive, and saying so plainly is better than omitting it: the server
  *   then records a weaker evidence class instead of inferring one.
+ *
+ * A third keeps the wire keys out of reach of the step's configuration: a
+ * descriptor field whose key is one of RESERVED_LOCATION_KEYS is dropped, so
+ * a field named `latitude` or `attested` can never stand in for a reading.
+ * The frontage photo's id has its own argument for the same reason, and goes
+ * with or without a fix.
  */
 export function buildLocationInputs(input: {
   fix: PositionFix | null;
   descriptors: Record<string, string | number | boolean>;
   requestedRung?: CaptureRung;
+  /** Id the document endpoint returned for the frontage photo, when one was added. */
+  frontageDocumentId?: string | null;
 }): Record<string, string | number | boolean> {
-  const out: Record<string, string | number | boolean> = { ...input.descriptors };
+  const out: Record<string, string | number | boolean> = {};
+  for (const [key, value] of Object.entries(input.descriptors)) {
+    if (!RESERVED_LOCATION_KEYS.has(key)) out[key] = value;
+  }
+
+  const frontageId = typeof input.frontageDocumentId === 'string' ? input.frontageDocumentId.trim() : '';
+  if (frontageId) out.frontage_document_id = frontageId;
 
   if (input.fix && isUsableFix(input.fix.lat, input.fix.lng)) {
     out.latitude = input.fix.lat;
