@@ -38,6 +38,8 @@ import { apiV1Base } from '../utils/api-base';
 import { createAddressRunClient, type AddressRunClient } from './address-client';
 import type { AddressDraft } from './address';
 import { AddressSurface } from './AddressSurface';
+import { CheckInSurface } from './CheckInSurface';
+import { buildCheckInBody, type CheckInBurst } from './check-in';
 import {
   Centered, CopyCtx, FieldRow, PrimaryButton, SecondaryButton, Spinner, ThemeCtx, humanise, normaliseField, useCopy, useTheme, validateFieldValue,
 } from './ui';
@@ -72,6 +74,9 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
   const locationDraftRef = useRef<{ stepKey: string; draft: LocationDraft } | null>(null);
   // The same for an address step, for the same reason.
   const addressDraftRef = useRef<{ stepKey: string; draft: AddressDraft } | null>(null);
+  // The burst of a check-in whose selfie is running: set when the check-in
+  // starts its face capture, read when the capture completes.
+  const checkInBurstRef = useRef<CheckInBurst | null>(null);
 
   // Resolve the active theme from the merged appearance: the developer's SDK-init
   // `appearance` over the operator's dashboard appearance (branding) over the
@@ -193,6 +198,7 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
         fieldErrors={fieldErrors}
         locationDraftRef={locationDraftRef}
         addressDraftRef={addressDraftRef}
+        checkInBurstRef={checkInBurstRef}
         addressApi={addressApiRef.current}
         clientRef={clientRef}
         advance={advance}
@@ -213,7 +219,7 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
 // the early returns). Pure presentation + the existing handler wiring; no
 // control-flow changes from the original FlowRunner.
 function RunnerBody({
-  view, busy, busyMessage, busySubtitle, captureSession, options, fieldErrors, locationDraftRef, addressDraftRef, addressApi,
+  view, busy, busyMessage, busySubtitle, captureSession, options, fieldErrors, locationDraftRef, addressDraftRef, addressApi, checkInBurstRef,
   clientRef, advance, fail, setView, setBusy, setBusyMessage, setBusySubtitle, setCaptureSession, onResult,
 }: {
   view: FlowRunView | null;
@@ -226,6 +232,7 @@ function RunnerBody({
   locationDraftRef: React.MutableRefObject<{ stepKey: string; draft: LocationDraft } | null>;
   addressDraftRef: React.MutableRefObject<{ stepKey: string; draft: AddressDraft } | null>;
   addressApi: AddressRunClient;
+  checkInBurstRef: React.MutableRefObject<CheckInBurst | null>;
   clientRef: React.MutableRefObject<ReturnType<typeof createFlowsClient>>;
   advance: (inputs?: Record<string, unknown>) => Promise<void>;
   fail: (err: unknown) => void;
@@ -271,15 +278,24 @@ function RunnerBody({
         // (their capture screen reports userCancelled and the runner cancels).
         onCancel={() => {
           setCaptureSession(null);
+          checkInBurstRef.current = null;
           void clientRef.current.cancel().then(setView).catch(fail);
           options.onCancel?.();
         }}
         onComplete={(result) => {
           const identityId = (result as { identity_id?: string }).identity_id;
           setCaptureSession(null);
+          // A check-in's selfie: submit the burst with the face session
+          // (spec 16.3). Every other face capture advances as before.
+          const burst = checkInBurstRef.current;
+          if (burst) {
+            checkInBurstRef.current = null;
+            void advance(buildCheckInBody(burst, captureSession.session_id));
+            return;
+          }
           void advance({ sessionId: captureSession.session_id, identityId });
         }}
-        onError={(msg) => { setCaptureSession(null); fail(new FlowError('provider_unavailable', msg)); }}
+        onError={(msg) => { setCaptureSession(null); checkInBurstRef.current = null; fail(new FlowError('provider_unavailable', msg)); }}
       />
     );
   }
@@ -320,12 +336,15 @@ function RunnerBody({
           return r.document_id;
         }}
         onCancel={() => void clientRef.current.cancel().then(setView).catch(fail)}
-        onStartFace={async (toolId) => {
+        onStartFace={async (toolId, checkInBurst) => {
           setBusy(true);
+          checkInBurstRef.current = checkInBurst ?? null;
           try {
             // Same-device proof for a Device Trust check earlier in the run (never blocks).
             const deviceBinding = await collectDeviceBinding(collectWebIntegritySignals);
-            const s = await clientRef.current.initSession(toolId, deviceBinding);
+            const s = checkInBurst
+              ? await clientRef.current.initSession(toolId, deviceBinding, 'check_in')
+              : await clientRef.current.initSession(toolId, deviceBinding);
             setCaptureSession({
               session_id: s.session_id, session_token: s.session_token, nonce: s.nonce,
               policy: s.policy as CaptureSessionData['policy'],
@@ -334,7 +353,7 @@ function RunnerBody({
               // Passed through as sent; the capture engine decodes it.
               evidence: (s.evidence as CaptureSessionData['evidence']) ?? null,
             });
-          } catch (e) { fail(e); } finally { setBusy(false); }
+          } catch (e) { checkInBurstRef.current = null; fail(e); } finally { setBusy(false); }
         }}
         onSubmitForm={(values) => void advance(values)}
         onSubmitConsent={() => void advance()}
@@ -394,7 +413,8 @@ interface SurfaceProps {
   addressApi: AddressRunClient;
   /** Store a location step's frontage photo (base64 JPEG); resolves to its document id. */
   onUploadFrontage: (base64: string, captureMethod: 'camera' | 'upload') => Promise<string>;
-  onStartFace: (toolId?: string) => void;
+  /** Start a face capture; with a burst, it is a check-in's selfie. */
+  onStartFace: (toolId?: string, checkInBurst?: CheckInBurst) => void;
   onSubmitForm: (values: Record<string, unknown>) => void;
   onSubmitConsent: () => void;
   onUploadDocument: (base64: string, mimeType: string, documentType?: string, captureMethod?: 'camera' | 'upload', captureSource?: CaptureSourceEvidence | null) => void;
@@ -439,6 +459,15 @@ function Surface(props: SurfaceProps) {
       api={props.addressApi}
       onSubmit={props.onSubmitForm}
       onUnsupported={props.onUnsupported}
+    />;
+  }
+  if (action.kind === 'capture' && action.capture === 'check_in') {
+    return <CheckInSurface
+      key={props.stepKey}
+      color={props.primary}
+      busy={props.busy}
+      api={props.addressApi}
+      onStartFace={(burst) => props.onStartFace(action.toolId, burst)}
     />;
   }
   if (action.kind === 'capture' && action.capture === 'id_number') {

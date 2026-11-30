@@ -1,0 +1,145 @@
+/**
+ * check-in.ts: the contract half of a check-in (spec 8.9, 10.7, 16.3).
+ *
+ * A check-in is a location burst with trigger `check_in`, then a selfie
+ * through the existing face capture. The server decides everything (SDK-34):
+ * the client uploads and shows the wording it is given.
+ *
+ * The burst is the server's `CheckInBurst` (modules/address/residency/
+ * types.ts in usesense-watchtower):
+ *
+ *   {burst_id, readings: [{lat, lng, accuracy_m, captured_at}], attestation_tier}
+ *
+ * Readings come from the location kind's own sampler (location.ts), so the
+ * check-in reads a position exactly as the here-now step does. The web has no
+ * attestation, so `attestation_tier` is always `none` (SDK-10), and it cannot
+ * tell a mocked position from a real one, so `mock` is never sent.
+ *
+ * SDK-44: web evidence is unattested, and the server's review gate
+ * `unattested_or_mock` applies. A web check-in is reviewed, never approved by
+ * itself. So nothing on a web check-in ever says it passed: the person is told
+ * at the start that a person reviews it, and at the end that it was received.
+ */
+
+import { txt, type FlowCopy } from './copy';
+import { sampleBestFix, type PositionFix } from './location';
+
+/** One reading as the server reads it (`BurstReading`). */
+export interface BurstReading {
+  lat: number;
+  lng: number;
+  accuracy_m: number | null;
+  captured_at: string;
+}
+
+/** The burst of a check-in (`CheckInBurst`). */
+export interface CheckInBurst {
+  burst_id: string;
+  /** SDK-12: `check_in` for a check-in, `door` for a door photo's burst. */
+  trigger: 'check_in' | 'door';
+  readings: BurstReading[];
+  /** The web never attests (SDK-10). */
+  attestation_tier: 'none';
+}
+
+/** A burst holds at most 5 fixes (8.4). */
+export const BURST_MAX_FIXES = 5;
+/** The web samples for at most 10 seconds, as the location kind does. */
+export const CHECK_IN_SAMPLE_MS = 10_000;
+
+/** Version of the check-in screens' wording, recorded with the consent (PR-3). */
+export const CHECK_IN_TEXT_VERSION = 'web-check-in-1';
+/** The screen the `address.check_in` consent was given on. */
+export const CHECK_IN_CONSENT_SCREEN = 'web/check-in/explain';
+
+/** A fresh id for a burst. The server is idempotent per burst id. */
+export function newBurstId(): string {
+  const c = (globalThis as { crypto?: { randomUUID?: () => string; getRandomValues?: (a: Uint8Array) => Uint8Array } }).crypto;
+  if (c?.randomUUID) return c.randomUUID();
+  const bytes = new Uint8Array(16);
+  if (c?.getRandomValues) c.getRandomValues(bytes);
+  else for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const h = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+/** A reading from a fix, stamped now. */
+export function readingFrom(fix: PositionFix, at: Date = new Date()): BurstReading {
+  return { lat: fix.lat, lng: fix.lng, accuracy_m: fix.accuracyM === undefined ? null : Math.round(fix.accuracyM * 10) / 10, captured_at: at.toISOString() };
+}
+
+export type BurstOutcome = { state: 'ready' | 'denied' | 'timeout' | 'unavailable'; burst: CheckInBurst };
+
+/**
+ * Take a check-in burst with the location kind's sampler: every improving fix
+ * inside the window becomes a reading, the last BURST_MAX_FIXES kept. With no
+ * fix the burst goes with no readings: the server then answers `no_location`,
+ * which is its call to make, not the client's.
+ */
+export function sampleCheckInBurst(
+  geolocation: Pick<Geolocation, 'watchPosition' | 'clearWatch'> | null,
+  opts: { burstId?: string; maxWaitMs?: number; now?: () => Date; trigger?: CheckInBurst['trigger'] } = {},
+): { promise: Promise<BurstOutcome>; cancel: () => void } {
+  const burst: CheckInBurst = { burst_id: opts.burstId ?? newBurstId(), trigger: opts.trigger ?? 'check_in', readings: [], attestation_tier: 'none' };
+  if (!geolocation) return { promise: Promise.resolve({ state: 'unavailable', burst }), cancel: () => {} };
+  const now = opts.now ?? (() => new Date());
+  const sampler = sampleBestFix(geolocation, { maxWaitMs: opts.maxWaitMs ?? CHECK_IN_SAMPLE_MS }, (fix) => {
+    burst.readings.push(readingFrom(fix, now()));
+    if (burst.readings.length > BURST_MAX_FIXES) burst.readings.shift();
+  });
+  return {
+    promise: sampler.promise.then((r) => ({ state: r.state, burst })),
+    cancel: sampler.cancel,
+  };
+}
+
+/**
+ * The inputs a check-in sends: the burst and the face session it ran
+ * (`{burst, session_id}`, 16.3 and the server's CheckInArgs). The kind of
+ * check-in (`required`, `top_up` ...) is the server's to decide.
+ */
+export function buildCheckInBody(burst: CheckInBurst, sessionId: string | null): { burst: CheckInBurst; session_id: string | null } {
+  return { burst: { ...burst, readings: burst.readings.map((r) => ({ ...r })) }, session_id: sessionId };
+}
+
+/** The server's check-in results (CheckInResult), plus what a refused call means. */
+export type CheckInResultName =
+  | 'counted' | 'duplicate_date' | 'face_failed' | 'not_at_place' | 'out_of_slot' | 'pending'
+  | 'window_ended' | string;
+
+/**
+ * Title and body for the end of a check-in on the web. The server's wording
+ * key (`message_key`) picks the case; the web adds the SDK-44 rule on top:
+ * whatever the server counted, the person is told it was received and will be
+ * reviewed, never that it passed.
+ */
+export function checkInOutcomeCopy(result: CheckInResultName, messageKey: string | null | undefined, copy?: FlowCopy['checkIn']): { title: string; body: string; tone: 'ok' | 'warn' } {
+  const key = messageKey ?? `check_in.${result}`;
+  if (result === 'counted' || result === 'duplicate_date' || result === 'pending' || key === 'check_in.counted' || key === 'check_in.recorded' || key === 'check_in.already_counted' || key === 'check_in.pending') {
+    return {
+      title: txt(copy?.recorded, 'Check-in received'),
+      body: txt(copy?.recordedBody, 'Thank you. A check-in from a browser is reviewed by a person before it counts. You do not need to do anything else now.'),
+      tone: 'ok',
+    };
+  }
+  if (result === 'face_failed') {
+    return { title: txt(copy?.faceFailed, 'We could not match your selfie'), body: 'Try again in good light, facing the camera.', tone: 'warn' };
+  }
+  if (result === 'out_of_slot') {
+    return { title: txt(copy?.outOfSlot, 'This is outside your check-in time'), body: 'Check in again during the time you were given.', tone: 'warn' };
+  }
+  if (result === 'window_ended') {
+    return { title: txt(copy?.windowEnded, 'This check is already finished'), body: 'There is nothing more to do here.', tone: 'warn' };
+  }
+  if (key === 'check_in.no_location' || key === 'check_in.location_too_coarse') {
+    return { title: txt(copy?.notAtPlace, 'We could not confirm you were at the address'), body: 'Your location could not be read closely enough. Try again at the address, with location turned on.', tone: 'warn' };
+  }
+  return { title: txt(copy?.notAtPlace, 'We could not confirm you were at the address'), body: 'Try again when you are at the address.', tone: 'warn' };
+}
+
+/** The line that tells a browser user, at the start, that the check-in is reviewed (SDK-44). */
+export function reviewNotice(copy?: FlowCopy['checkIn']): string {
+  return txt(copy?.reviewNotice, 'Check-ins made in a web browser are reviewed by a person before they count. If you have the app, checking in there avoids that wait.');
+}
