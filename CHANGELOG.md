@@ -16,20 +16,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the server sends the step only to SDKs that can show it. `?caps=` now
   carries every capability, comma-separated (it was `device_signals_v1`
   alone).
-- The screen explains the request before the browser asks, then keeps the
-  most accurate fix from up to 10 seconds of `watchPosition`. A refused
-  permission, a timeout, an unavailable position, a browser without
-  geolocation and a page that is not https each get their own message, and
-  every one still continues without coordinates: the step never fails a run.
+- The screen explains the request before the browser asks, and reads the
+  location only after the person presses "Share my location", even when the
+  permission is already granted. It then keeps the most accurate fix from up
+  to 10 seconds of `watchPosition`, counted from the first reading, so time
+  spent on the browser's prompt does not shorten the sample. A fix in hand can
+  still be left behind with "Continue without location". A refused
+  permission, a timeout, an unanswered prompt, an unavailable position, a
+  browser without geolocation, a page that is not https and an embedding page
+  that forbids geolocation each get their own message, and every one still
+  continues without coordinates: the step never fails a run.
+- **Frontage photo.** When the step sets `requireFrontagePhoto`, the screen
+  offers "Add a photo of the building". The photo is downscaled in the
+  browser (1600 px on the long edge, JPEG), uploaded through the document
+  endpoint as `documentType: "frontage"`, and its id is submitted as
+  `frontage_document_id`. A failed upload never fails the step, and the
+  person is asked for the photo once and can then continue without it.
 - `FlowCopy.location` for the screen's wording, and the `CaptureRung` type.
-  `PendingAction` gains the `location` capture.
+- Form fields mark an invalid value with `aria-invalid`, point it at its
+  message with `aria-describedby`, and announce the message.
+
+### Changed
+
+- **The exported `PendingAction` union gains a member**, the `location`
+  capture. This is source-breaking for code that switches over
+  `PendingAction` exhaustively with a `never` check: add a case for
+  `capture: 'location'`. Nothing changes at runtime.
 
 ### Notes
 
-- Geolocation needs https, and an iframe that embeds the runner needs
-  `allow="geolocation"`.
-- The web sends `attested: false` on every reading and takes no frontage
-  photo on this screen.
+- Geolocation needs https, and a cross-origin iframe that embeds the runner
+  needs `allow="geolocation"`.
+- The web sends `attested: false` on every reading.
 
 ## [4.17.0] - 2026-11-21
 

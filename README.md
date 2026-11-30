@@ -202,7 +202,7 @@ Both come from the API key your server uses (`pk_` keys are live, `sk_` keys are
 - ❌ Store video/audio in localStorage or IndexedDB
 - ❌ Send biometric data to third parties
 - ❌ Access contacts or other sensitive data
-- ❌ Read your location, unless a Flow has a location step: then one reading, in the foreground, after the person chooses to share it. Nothing is collected in the background
+- ❌ Read your location, unless a Flow has a location step: then one reading, in the foreground, only after the person presses the button to share it. Nothing is collected in the background
 - ❌ Run evaluation or scoring in the browser
 
 ### Privacy Principles
