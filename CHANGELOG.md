@@ -67,11 +67,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a token kept in memory only (`POST /v1/address/tokens/exchange` with
   `{code, binding}`, a random id per page), and runs the check-in under the
   window's routes. A prompt with no window is refused. New types
-  `CheckInLinkOptions` and `CheckInLinkResult`.
+  `CheckInLinkOptions` and `CheckInLinkResult`. It resolves with
+  `{received, messageKey}` only, never the server's raw result: a browser
+  check-in is reviewed before it counts, so read the outcome on your
+  backend. The code leaves the address bar before anything is drawn, also
+  when `link` is the page's own address; put the parameters in the
+  fragment (`#code=`), which never reaches server logs. The selfie runs in
+  the environment the window's init-session names.
+- A check-in or door submit the server refuses (422 with no field errors,
+  `bad_burst`, `session_required`, any 409 or 410) stays on its step with a
+  message, after a re-read of the run, instead of ending the run; the door
+  screen goes back to the live camera. `FlowError` gains an optional
+  `status` (the HTTP status), and `InitSessionResponse` an optional
+  `environment`.
+- The door step says the location is read with each photo, asks for the
+  location after its explanation and before the camera, closes each
+  photo's location burst within 10 s of its shutter, and offers "Continue
+  without photos" (sent as `photos: []`, `camera_error: "unavailable"`) when
+  uploads keep failing.
 - Each new step asks for consent on its own screen before any browser
   prompt and links to "What's collected and how to stop".
 - `FlowCopy.address`, `FlowCopy.checkIn`, `FlowCopy.door` and
-  `FlowCopy.consent` for the new screens' wording.
+  `FlowCopy.consent` for the new screens' wording, and
+  `FlowCopy.errors.stepRefused` for a refused check-in or door submit.
 - `FlowsClient.initSession` takes an optional third argument, `purpose`
   (`'check_in'`), sent as `purpose` on init-session.
 
