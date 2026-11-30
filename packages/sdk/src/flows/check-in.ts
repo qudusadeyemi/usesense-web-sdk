@@ -59,7 +59,8 @@ export interface WireBurst {
 export const BURST_MAX_READING_AGE_MS = 60_000;
 
 /**
- * The burst for the wire: `{burst_id, readings}` and nothing else. Every
+ * The burst for the wire: `{burst_id, readings}` and nothing else, with
+ * lat and lng rounded to 6 decimals and accuracy_m to 1 (contract). Every
  * reading is checked again as the contract asks: finite, in range, not
  * within 0.0001 degrees of 0,0, accuracy a non-negative number or null, and
  * captured no more than 60 s before the burst ended. `mock` is never sent:
@@ -74,9 +75,23 @@ export function toWireBurst(burst: CheckInBurst, endedAt?: Date): WireBurst {
     if (!isUsableFix(r.lat, r.lng) || (Math.abs(r.lat) < 0.0001 && Math.abs(r.lng) < 0.0001)) continue;
     const at = Date.parse(r.captured_at);
     if (!Number.isFinite(at) || at < cutoff) continue;
-    readings.push({ lat: r.lat, lng: r.lng, accuracy_m: isUsableAccuracy(r.accuracy_m) ? r.accuracy_m : null, captured_at: new Date(at).toISOString() });
+    readings.push({
+      lat: roundTo(r.lat, 6), lng: roundTo(r.lng, 6),
+      accuracy_m: isUsableAccuracy(r.accuracy_m) ? roundTo(r.accuracy_m, 1) : null,
+      captured_at: new Date(at).toISOString(),
+    });
   }
   return { burst_id: burst.burst_id, readings };
+}
+
+/**
+ * A number rounded to `dp` decimals, as every client sends it (contract,
+ * "Attestation": lat and lng to 6, accuracy_m to 1), so the values parse back
+ * to the same text on every platform. `toFixed` is locale-independent.
+ */
+export function roundTo(v: number, dp: number): number {
+  const r = Number(v.toFixed(dp));
+  return Object.is(r, -0) ? 0 : r;
 }
 
 /** A burst holds at most 5 fixes (8.4). */

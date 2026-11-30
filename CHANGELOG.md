@@ -88,6 +88,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `checkInConfig.attestation_nonce_expires_at`. A browser cannot attest: the
   web ignores the nonce and never sends `attestation`, so a web check-in is
   tier `none` and is reviewed, as the screens already say.
+- Check-in and door bursts send `lat` and `lng` rounded to 6 decimals and
+  `accuracy_m` to 1, the precision every client sends (contract,
+  "Attestation"). The web still sends no attestation.
 - Prompt links are on each organisation's own scheme
   (`<deep_link_scheme>://prompt?...`); the shared `usesense-address`
   scheme is gone. `flows.checkIn` reads the parameters whatever the scheme
