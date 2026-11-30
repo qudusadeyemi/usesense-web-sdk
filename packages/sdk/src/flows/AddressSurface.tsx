@@ -130,6 +130,8 @@ export function AddressSurface({ action, color, busy, serverErrors, onSubmit, dr
     formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
   }, [serverErrors]);
 
+  // A step open to any country lists every code the browser can name, once.
+  const anyCountry = useMemo(() => (cfg.countries.length > 0 ? [] : allCountryCodes()), [cfg.countries.length]);
   const levels = pickedLevels(profile);
   const fields = typedFieldsFor(profile);
   const nudges = sanityNudges(d.fields, profile?.sanity_rules);
@@ -224,7 +226,7 @@ export function AddressSurface({ action, color, busy, serverErrors, onSubmit, dr
     );
   }
 
-  const countries = cfg.countries.length > 0 ? cfg.countries : allCountryCodes();
+  const countries = cfg.countries.length > 0 ? cfg.countries : anyCountry;
   // The region error sits on the first picker still to fill, or the last.
   const firstUnpicked = levels.findIndex((_, i) => !d.regionIds[i]);
   const regionErrorAt = firstUnpicked === -1 ? levels.length - 1 : firstUnpicked;
