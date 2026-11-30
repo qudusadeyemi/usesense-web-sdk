@@ -99,6 +99,46 @@ describe('check-in screen', () => {
     expect(onStartFace.mock.calls[0][0].readings).toEqual([]);
   });
 
+  it('never reads the location after the screen left while the consent was being recorded', async () => {
+    const order: string[] = [];
+    const g = fakeEnv(order);
+    let release: () => void = () => {};
+    const api = { recordConsent: vi.fn(() => new Promise<void>((r) => { release = r; })) };
+    await act(async () => { root.render(<CheckInSurface color="#111" busy={false} api={api} env={g.env} onStartFace={() => {}} />); });
+    await click('Start check-in');
+    act(() => root.unmount());
+    await act(async () => { release(); await new Promise((r) => setTimeout(r, 0)); });
+    expect(order).toEqual([]);
+    root = createRoot(host);
+  });
+
+  it('never reads the location after the screen left while the permission was being read', async () => {
+    const order: string[] = [];
+    const g = fakeEnv(order);
+    let answer: (v: { state: string }) => void = () => {};
+    g.env.permissions = { query: () => new Promise((r) => { answer = r; }) } as unknown as LocationEnv['permissions'];
+    await act(async () => { root.render(<CheckInSurface color="#111" busy={false} api={null} env={g.env} onStartFace={() => {}} />); });
+    await click('Start check-in');
+    act(() => root.unmount());
+    await act(async () => { answer({ state: 'prompt' }); await new Promise((r) => setTimeout(r, 0)); });
+    expect(order).toEqual([]);
+    root = createRoot(host);
+  });
+
+  it('records the consent once, however often Start is pressed', async () => {
+    const order: string[] = [];
+    const g = fakeEnv(order);
+    let release: () => void = () => {};
+    const api = { recordConsent: vi.fn(() => new Promise<void>((r) => { release = r; })) };
+    await act(async () => { root.render(<CheckInSurface color="#111" busy={false} api={api} env={g.env} onStartFace={() => {}} />); });
+    const start = button('Start check-in')!;
+    await act(async () => { start.click(); start.click(); });
+    await act(async () => { release(); await new Promise((r) => setTimeout(r, 0)); });
+    await flush();
+    expect(api.recordConsent).toHaveBeenCalledTimes(1);
+    expect(order.filter((o) => o === 'watchPosition')).toHaveLength(1);
+  });
+
   it('does not prompt again when the permission is already denied', async () => {
     const order: string[] = [];
     const g = fakeEnv(order, 'denied');

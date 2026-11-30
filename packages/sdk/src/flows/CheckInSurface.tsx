@@ -50,10 +50,16 @@ export function CheckInSurface({ color, busy, api, env, notice, onStartFace }: {
   const statusRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const noticeId = useId();
+  // False once the screen has gone: nothing resolving later may prompt.
+  const mountedRef = useRef(true);
+  // The grant is recorded once per screen, however often Start is pressed.
+  const grantedRef = useRef<Promise<boolean> | null>(null);
+  const [starting, setStarting] = useState(false);
 
   useEffect(() => {
+    mountedRef.current = true;
     headingRef.current?.focus();
-    return () => { samplerRef.current?.cancel(); };
+    return () => { mountedRef.current = false; samplerRef.current?.cancel(); };
   }, []);
   // Each change after the explanation is announced and takes focus, because
   // it follows a press of ours that left the screen.
@@ -66,12 +72,14 @@ export function CheckInSurface({ color, busy, api, env, notice, onStartFace }: {
     const burstId = burstRef.current?.burst_id;
     if (start !== 'explain') {
       burstRef.current = (await sampleCheckInBurst(null, { burstId }).promise).burst;
-      setPhase(start);
+      if (mountedRef.current) setPhase(start);
       return;
     }
-    if ((await queryLocationPermission(e)) === 'denied') {
+    const permission = await queryLocationPermission(e);
+    if (!mountedRef.current) return;
+    if (permission === 'denied') {
       burstRef.current = (await sampleCheckInBurst(null, { burstId }).promise).burst;
-      setPhase('denied');
+      if (mountedRef.current) setPhase('denied');
       return;
     }
     setPhase('acquiring');
@@ -79,7 +87,7 @@ export function CheckInSurface({ color, busy, api, env, notice, onStartFace }: {
     const s = sampleCheckInBurst(e.geolocation, { burstId });
     samplerRef.current = s;
     const r = await s.promise;
-    if (samplerRef.current !== s) return;
+    if (samplerRef.current !== s || !mountedRef.current) return;
     burstRef.current = r.burst;
     const best = r.burst.readings.reduce<number | undefined>((m, x) => (x.accuracy_m === null ? m : m === undefined ? x.accuracy_m : Math.min(m, x.accuracy_m)), undefined);
     setAccuracy(best);
@@ -87,7 +95,12 @@ export function CheckInSurface({ color, busy, api, env, notice, onStartFace }: {
   };
 
   const start = async () => {
-    await grantConsent(api, 'address.check_in', CHECK_IN_TEXT_VERSION, CHECK_IN_CONSENT_SCREEN);
+    if (grantedRef.current) return;
+    setStarting(true);
+    grantedRef.current = grantConsent(api, 'address.check_in', CHECK_IN_TEXT_VERSION, CHECK_IN_CONSENT_SCREEN);
+    await grantedRef.current;
+    // Gone while the grant was being written: no location prompt.
+    if (!mountedRef.current) return;
     await locate();
   };
 
@@ -124,7 +137,7 @@ export function CheckInSurface({ color, busy, api, env, notice, onStartFace }: {
       {phase === 'explain' && (
         <>
           {api?.collected && <WhatsCollected api={{ recordConsent: api.recordConsent, collected: api.collected }} textVersion={CHECK_IN_TEXT_VERSION} screenId={CHECK_IN_CONSENT_SCREEN} />}
-          <PrimaryButton color={color} disabled={busy} onClick={() => void start()}>{txt(c?.start, 'Start check-in')}</PrimaryButton>
+          <PrimaryButton color={color} disabled={busy || starting} onClick={() => void start()}>{txt(c?.start, 'Start check-in')}</PrimaryButton>
         </>
       )}
       {phase !== 'explain' && phase !== 'acquiring' && (
