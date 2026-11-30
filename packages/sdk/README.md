@@ -90,6 +90,17 @@ The client result is for your UI only. Decide on your server, from the `flow_run
 
 `serverCode` carries the server's own error code when there is one.
 
+**5. Location steps.** A Flow can ask for one location reading (the "here now" check). The runner declares the `location_v1` capability on load and on every advance, so the server only sends the step to SDK versions that can show it. The screen explains the request first and calls the browser's Geolocation API only when the person presses "Share my location", even if the permission was granted on an earlier visit. It then keeps the most accurate reading from up to 10 seconds of sampling, counted from the first reading so that time spent on the browser's prompt costs nothing, and offers "Continue" or "Continue without location". It submits `latitude`, `longitude`, `accuracy_m` (whole metres), `attested: false` (the web has no device attestation) and `rung`.
+
+The step never fails the run. A refused permission, a timeout, an unavailable position, a browser without geolocation and a page that is not served over https each show their own message and still continue, without coordinates. Two things to know when you embed the runner:
+
+- Serve the page over https. Browsers refuse geolocation anywhere else.
+- If the runner is inside a cross-origin iframe, the embedding page needs `allow="geolocation"` on the frame. Without it the browser refuses without asking; the screen says so and continues without coordinates.
+
+When the step asks for a photo of the building (`requireFrontagePhoto`), the screen adds one row, "Add a photo of the building". The photo is downscaled in the browser to at most 1600 px on its long edge, uploaded through the document endpoint as `documentType: "frontage"`, and its id is submitted as `frontage_document_id`. It is supporting evidence only: a photo that fails to upload never fails the step, and the person is asked for it once and can then continue without it.
+
+Nothing is read in the background, and nothing is read at all unless the Flow has a location step. Wording is under `copy.location` (see White-labeling).
+
 ## Keep your API key off the device
 
 For a single face capture, create the session on your server and hand the page a short-lived, single-use client token.

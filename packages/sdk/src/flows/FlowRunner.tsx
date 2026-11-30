@@ -16,12 +16,17 @@
 
 import { FacePrimerBody, PrimerFrame, FACE_PRIMER_COPY, type PrimerTokens } from '../components/FacePrimer';
 import { collectCaptureSourceEvidence, type CaptureSourceEvidence } from '../capture/capture-source';
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { VerificationCaptureEngine } from '../components/VerificationCaptureEngine';
 import type { CaptureSessionData } from '../types';
 import { createFlowsClient } from './client';
 import { collectDeviceBinding, deviceSignalsNeedsReload, waitForForeground } from './device-signals';
 import { collectWebIntegritySignals } from '../capture/web-integrity';
+import {
+  buildLocationInputs, canRetryLocation, initialLocationState, queryLocationPermission, readLocationEnv, sampleBestFix, statusFor,
+  type LocationEnv, type LocationState, type PositionFix,
+} from './location';
+import { FRONTAGE_DOCUMENT_TYPE, FRONTAGE_SUBMIT_WAIT_MS, frontageCaptureMethod, prepareFrontagePhoto } from './frontage';
 import { FlowError, type CameraFacing, type CaptureHints, type FlowRunResult, type FlowRunView, type FormField, type IdTypeOption, type InfoAction, type InfoBulletIcon, type PendingAction, type RunFlowOptions } from './types';
 import { assessDocumentFrame, DEFAULT_DOCUMENT_THRESHOLDS, guidanceFor, isCaptureReady } from './capture-quality';
 import { isPdf, pdfFirstPageToJpegBase64 } from './pdf';
@@ -66,6 +71,12 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
   // Per-field server validation errors from the last advance(). Cleared on the
   // next success so a recovered form does not show stale highlights.
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  // What the person had entered on a location step when it was submitted.
+  // Kept up here, above the busy switch: the surface unmounts for the loading
+  // screen, and a server `invalid_input` brings the same step back. Without
+  // this the descriptors, the fix and the photo would all be lost for one bad
+  // field. Cleared as soon as an advance succeeds.
+  const locationDraftRef = useRef<{ stepKey: string; draft: LocationDraft } | null>(null);
 
   // Resolve the active theme from the merged appearance: the developer's SDK-init
   // `appearance` over the operator's dashboard appearance (branding) over the
@@ -103,6 +114,7 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
     setBusy(true);
     try {
       const next = await clientRef.current.advance(inputs);
+      locationDraftRef.current = null;
       setView(next);
       setFieldErrors({});
     } catch (e) {
@@ -183,6 +195,7 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
         captureSession={captureSession}
         options={options}
         fieldErrors={fieldErrors}
+        locationDraftRef={locationDraftRef}
         clientRef={clientRef}
         advance={advance}
         fail={fail}
@@ -202,7 +215,7 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
 // the early returns). Pure presentation + the existing handler wiring; no
 // control-flow changes from the original FlowRunner.
 function RunnerBody({
-  view, busy, busyMessage, busySubtitle, captureSession, options, fieldErrors,
+  view, busy, busyMessage, busySubtitle, captureSession, options, fieldErrors, locationDraftRef,
   clientRef, advance, fail, setView, setBusy, setBusyMessage, setBusySubtitle, setCaptureSession, onResult,
 }: {
   view: FlowRunView | null;
@@ -212,6 +225,7 @@ function RunnerBody({
   captureSession: CaptureSessionData | null;
   options: RunFlowOptions;
   fieldErrors: Record<string, string>;
+  locationDraftRef: React.MutableRefObject<{ stepKey: string; draft: LocationDraft } | null>;
   clientRef: React.MutableRefObject<ReturnType<typeof createFlowsClient>>;
   advance: (inputs?: Record<string, unknown>) => Promise<void>;
   fail: (err: unknown) => void;
@@ -276,6 +290,8 @@ function RunnerBody({
   if (action.kind === 'capture' && action.capture === 'device') {
     return <LoadingScreen primary={primary} brand={brand} title="Checking your device" subtitle="This only takes a moment." />;
   }
+  // A draft belongs to the step it was entered on, and to no other.
+  const stepKey = view.flowRun.cursorStepId ?? '';
 
   return (
     <Frame brand={brand} onCancel={() => {
@@ -287,6 +303,19 @@ function RunnerBody({
         primary={primary}
         busy={busy}
         fieldErrors={fieldErrors}
+        stepKey={stepKey}
+        locationDraft={locationDraftRef.current?.stepKey === stepKey ? locationDraftRef.current.draft : undefined}
+        onLocationDraft={(draft) => { locationDraftRef.current = { stepKey, draft }; }}
+        // The photo of the building on a location step. Deliberately not the
+        // document path below: no loading screen, no advance, and a failure
+        // is the surface's to report, never the run's.
+        onUploadFrontage={async (data, captureMethod) => {
+          const r = await clientRef.current.uploadDocument({
+            data, mimeType: 'image/jpeg', side: 'single', documentType: FRONTAGE_DOCUMENT_TYPE, captureMethod,
+          });
+          if (r.status === 'failed' || !r.document_id) throw new FlowError('unknown', r.message ?? 'The photo was not stored');
+          return r.document_id;
+        }}
         onCancel={() => void clientRef.current.cancel().then(setView).catch(fail)}
         onStartFace={async (toolId) => {
           setBusy(true);
@@ -350,6 +379,13 @@ interface SurfaceProps {
   primary: string;
   busy: boolean;
   fieldErrors: Record<string, string>;
+  /** The run's current step, so per-step state never leaks into the next one. */
+  stepKey: string;
+  /** What was entered on this location step before a rejected submit. */
+  locationDraft?: LocationDraft;
+  onLocationDraft: (draft: LocationDraft) => void;
+  /** Store a location step's frontage photo (base64 JPEG); resolves to its document id. */
+  onUploadFrontage: (base64: string, captureMethod: 'camera' | 'upload') => Promise<string>;
   onStartFace: (toolId?: string) => void;
   onSubmitForm: (values: Record<string, string | number | boolean>) => void;
   onSubmitConsent: () => void;
@@ -369,6 +405,19 @@ function Surface(props: SurfaceProps) {
   }
   if (action.kind === 'capture' && action.capture === 'form') {
     return <FormSurface fields={action.fields} color={props.primary} busy={props.busy} serverErrors={props.fieldErrors} onSubmit={props.onSubmitForm} />;
+  }
+  if (action.kind === 'capture' && action.capture === 'location') {
+    return <LocationSurface
+      key={props.stepKey}
+      action={action}
+      color={props.primary}
+      busy={props.busy}
+      serverErrors={props.fieldErrors}
+      draft={props.locationDraft}
+      onDraft={props.onLocationDraft}
+      onUploadFrontage={props.onUploadFrontage}
+      onSubmit={props.onSubmitForm}
+    />;
   }
   if (action.kind === 'capture' && action.capture === 'id_number') {
     return <IdNumberSurface idTypes={action.idTypes ?? []} color={props.primary} busy={props.busy} onSubmit={props.onSubmitForm} />;
@@ -470,6 +519,503 @@ function validateFieldValue(field: FormField, raw: string | boolean): string | n
   return null;
 }
 
+/** What a location step holds when it is submitted: see LocationSurface. */
+export interface LocationDraft {
+  /** Descriptor values, as typed. */
+  values: Record<string, string | boolean>;
+  /** The best fix held, whether or not it was sent. */
+  fix: PositionFix | null;
+  /** The state the screen was in. */
+  state: LocationState;
+  /** Id of the frontage photo, once it has uploaded. */
+  frontageDocumentId?: string | null;
+  /** Whether Continue has already asked for the frontage photo once. */
+  frontageAsked?: boolean;
+}
+
+/** Where the frontage photo is: not added, on its way, stored, or not stored. */
+export type FrontageStatus = 'idle' | 'uploading' | 'done' | 'failed';
+
+/**
+ * Location capture: one foreground reading (the "here now" burst).
+ *
+ * The governing rule is that this surface NEVER traps the person. A denied
+ * permission, a device that cannot get a fix, a browser with no geolocation,
+ * a page that is not secure: every one of those still submits and continues,
+ * without coordinates. So the continue button is never disabled by the
+ * location state.
+ *
+ * The browser's permission prompt is never the first thing the person sees,
+ * and the Geolocation API is never called before they press "Share my
+ * location": not even when the permission is already granted. A permission
+ * already denied says so and does not ask again. Once a fix is held, sending
+ * it is still a choice: "Continue without location" stays on offer.
+ *
+ * Pressing Enter in a descriptor field never shares, skips or cuts a sample
+ * short. Before the person has chosen, and while sampling, only the buttons
+ * move the step on.
+ *
+ * The runner swaps this surface for the loading screen while it submits, so
+ * the surface hands over a `draft` of what was entered (`onDraft`) just
+ * before `onSubmit`. If the server rejects a field the same step comes back
+ * and the draft is restored: the descriptors, the fix and the state it was
+ * in, so one bad field never costs the person their location.
+ *
+ * When the step asks for a frontage photo (`requireFrontagePhoto`) the screen
+ * offers one row for it. The photo is downscaled, uploaded on its own through
+ * `onUploadFrontage` and its id sent as `frontage_document_id`. It has its
+ * own status line and never touches the location's. Continue asks for it
+ * once and then lets the person through without it; a Continue pressed while
+ * the upload is in flight waits for it, up to FRONTAGE_SUBMIT_WAIT_MS.
+ *
+ * `env` is the browser seam (geolocation, secure context, permissions) and
+ * `preparePhoto` the image seam (decode, downscale, encode), for tests.
+ */
+export function LocationSurface({ action, color, busy, serverErrors, onSubmit, draft, onDraft, onUploadFrontage, preparePhoto, env }: {
+  action: Extract<PendingAction, { kind: 'capture'; capture: 'location' }>;
+  color: string; busy: boolean;
+  serverErrors: Record<string, string>;
+  onSubmit: (values: Record<string, string | number | boolean>) => void;
+  draft?: LocationDraft;
+  onDraft?: (draft: LocationDraft) => void;
+  /** Store the photo (base64 JPEG) and resolve to its document id. Without it no photo is offered. */
+  onUploadFrontage?: (base64: string, captureMethod: 'camera' | 'upload') => Promise<string>;
+  preparePhoto?: (file: Blob) => Promise<string>;
+  env?: LocationEnv;
+}) {
+  const envRef = useRef<LocationEnv | null>(null);
+  if (!envRef.current) envRef.current = env ?? readLocationEnv();
+  const normalised = useMemo(() => (action.descriptorFields ?? []).map(normaliseField), [action.descriptorFields]);
+  const [values, setValues] = useState<Record<string, string | boolean>>(() => {
+    const out: Record<string, string | boolean> = {};
+    for (const f of normalised) {
+      if (f.initial !== undefined) out[f.key] = typeof f.initial === 'boolean' ? f.initial : String(f.initial);
+      else out[f.key] = f.type === 'checkbox' ? false : '';
+    }
+    return draft ? { ...out, ...draft.values } : out;
+  });
+  const [clientErrors, setClientErrors] = useState<Record<string, string>>({});
+  const [state, setState] = useState<LocationState>(() => {
+    const initial = initialLocationState(envRef.current!);
+    if (!draft) return initial;
+    // A fix that came back is held. A sample that was still running was
+    // stopped by the submit, so without a fix the person is asked afresh.
+    if (draft.fix) return 'ready';
+    return draft.state === 'acquiring' || draft.state === 'ready' ? initial : draft.state;
+  });
+  const [fix, setFix] = useState<PositionFix | null>(draft?.fix ?? null);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const samplerRef = useRef<{ cancel: () => void } | null>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const statusRef = useRef<HTMLDivElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  // Set when a failed validation should move focus to the first invalid field.
+  const focusInvalidRef = useRef(false);
+  // Set when the person pressed a button that is about to leave the screen
+  // (share, try again), so focus moves to the status line instead of being
+  // dropped. Never set by a background change: that would pull focus out of
+  // a field they are typing in.
+  const focusStatusRef = useRef(false);
+  const actionRef = useRef(action);
+  actionRef.current = action;
+  const fixRef = useRef(fix);
+  fixRef.current = fix;
+
+  // The frontage photo. The id and the upload in flight live in refs because
+  // Continue reads them after an await; the status is what the row shows.
+  const offerFrontage = action.requireFrontagePhoto === true && onUploadFrontage !== undefined;
+  const [frontageStatus, setFrontageStatus] = useState<FrontageStatus>(draft?.frontageDocumentId ? 'done' : 'idle');
+  const [frontageAsked, setFrontageAsked] = useState(draft?.frontageAsked === true);
+  const frontageAskedRef = useRef(frontageAsked);
+  const frontageIdRef = useRef<string | null>(draft?.frontageDocumentId ?? null);
+  // Resolves to the document id, or null when the photo could not be stored.
+  const frontageUploadRef = useRef<Promise<string | null> | null>(null);
+  const frontageGenRef = useRef(0);
+  const frontageButtonRef = useRef<HTMLButtonElement>(null);
+  const pickerOpenedAtRef = useRef<number | undefined>(undefined);
+  // True while Continue is waiting on an upload: the screen is held like a submit.
+  const [waiting, setWaiting] = useState(false);
+  const waitingRef = useRef(false);
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    // After this the step has changed: a late upload must not touch anything.
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  const askForFrontage = () => {
+    frontageAskedRef.current = true;
+    setFrontageAsked(true);
+    // The button is described by its hint, so focusing it reads the ask out.
+    frontageButtonRef.current?.focus();
+  };
+
+  const pickFrontage = (file: File, captureSupported: boolean) => {
+    if (!onUploadFrontage || frontageUploadRef.current) return;
+    const gen = ++frontageGenRef.current;
+    const captureMethod = frontageCaptureMethod({
+      captureSupported, fileLastModified: file.lastModified, pickerOpenedAt: pickerOpenedAtRef.current,
+    });
+    frontageIdRef.current = null;
+    setFrontageStatus('uploading');
+    const upload: Promise<string | null> = (async () => {
+      try {
+        const base64 = await (preparePhoto ?? prepareFrontagePhoto)(file);
+        return (await onUploadFrontage(base64, captureMethod)) || null;
+      } catch {
+        return null;
+      }
+    })();
+    frontageUploadRef.current = upload;
+    void upload.then((id) => {
+      if (!mountedRef.current || frontageGenRef.current !== gen) return;
+      frontageUploadRef.current = null;
+      frontageIdRef.current = id;
+      setFrontageStatus(id ? 'done' : 'failed');
+    });
+  };
+
+  const acquire = useCallback((fromUser: boolean) => {
+    const geo = envRef.current?.geolocation;
+    if (!geo) return;
+    samplerRef.current?.cancel();
+    focusStatusRef.current = fromUser;
+    setFix(null);
+    setState('acquiring');
+    const { locationMaxWaitMs, locationAccuracyTargetM } = actionRef.current;
+    const sampler = sampleBestFix(geo, { maxWaitMs: locationMaxWaitMs, accuracyTargetM: locationAccuracyTargetM }, setFix);
+    samplerRef.current = sampler;
+    void sampler.promise.then((r) => {
+      if (samplerRef.current !== sampler) return;
+      setFix(r.fix);
+      setState(r.state);
+    });
+  }, []);
+
+  // On entry: focus the heading so the new step is announced, or, when the
+  // step came back with a field the server rejected, that field. Then read
+  // the permission the browser already holds (it never prompts). Only a
+  // denial changes anything: a permission already granted still waits for
+  // the tap.
+  useEffect(() => {
+    const rejected = formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]');
+    if (rejected) rejected.focus();
+    else headingRef.current?.focus();
+    let cancelled = false;
+    if (stateRef.current === 'explain') {
+      void queryLocationPermission(envRef.current!).then((permission) => {
+        if (cancelled || stateRef.current !== 'explain') return;
+        if (permission === 'denied') setState('denied');
+      });
+    }
+    return () => { cancelled = true; samplerRef.current?.cancel(); samplerRef.current = null; };
+  }, []);
+
+  // After a failed validation, put the person on the first field to fix.
+  useEffect(() => {
+    if (!focusInvalidRef.current) return;
+    focusInvalidRef.current = false;
+    formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [clientErrors]);
+
+  useEffect(() => {
+    if (!focusStatusRef.current || state === 'explain') return;
+    focusStatusRef.current = false;
+    statusRef.current?.focus();
+  }, [state]);
+
+  // `withFix` false is "Continue without location": the fix in hand stays here.
+  const submit = async (withFix: boolean) => {
+    if (waitingRef.current) return;
+    const next: Record<string, string> = {};
+    for (const f of normalised) {
+      const err = validateFieldValue(f, values[f.key] ?? '');
+      if (err) next[f.key] = err;
+    }
+    if (Object.keys(next).length > 0) { focusInvalidRef.current = true; setClientErrors(next); return; }
+    const descriptors: Record<string, string | number | boolean> = {};
+    for (const f of normalised) {
+      const raw = values[f.key];
+      if (f.type === 'checkbox') descriptors[f.key] = raw === true || raw === 'true';
+      else if (f.type === 'number' && raw !== '' && raw !== undefined) descriptors[f.key] = Number(raw);
+      else descriptors[f.key] = raw as string;
+    }
+
+    if (offerFrontage) {
+      const upload = frontageUploadRef.current;
+      if (upload) {
+        // The photo is on its way: give it a bounded moment to land.
+        waitingRef.current = true;
+        setWaiting(true);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const outcome = await Promise.race([
+          upload.then((id) => ({ id, timedOut: false })),
+          new Promise<{ id: null; timedOut: true }>((resolve) => {
+            timer = setTimeout(() => resolve({ id: null, timedOut: true }), FRONTAGE_SUBMIT_WAIT_MS);
+          }),
+        ]);
+        if (timer !== undefined) clearTimeout(timer);
+        if (!mountedRef.current) return;
+        waitingRef.current = false;
+        setWaiting(false);
+        if (outcome.timedOut) {
+          // Too slow to wait for. Whatever it does now is ignored.
+          frontageGenRef.current++;
+          frontageUploadRef.current = null;
+          frontageIdRef.current = null;
+          setFrontageStatus('failed');
+        } else if (!outcome.id && !frontageAskedRef.current) {
+          // It failed while they waited: say so once, on the row, and let the
+          // next press through.
+          askForFrontage();
+          return;
+        }
+      } else if (!frontageIdRef.current && !frontageAskedRef.current) {
+        // Asked for once. The next press continues without it.
+        askForFrontage();
+        return;
+      }
+    }
+
+    samplerRef.current?.cancel();
+    samplerRef.current = null;
+    // The best reading so far, so continuing mid-sample still sends it.
+    const held = fixRef.current;
+    const frontageDocumentId = offerFrontage ? frontageIdRef.current : null;
+    // Left with the runner first: it unmounts this surface to show progress.
+    onDraft?.({ values, fix: held, state: stateRef.current, frontageDocumentId, frontageAsked: frontageAskedRef.current });
+    onSubmit(buildLocationInputs({ fix: withFix ? held : null, descriptors, requestedRung: action.locationRung, frontageDocumentId }));
+  };
+
+  return (
+    <LocationView
+      state={state}
+      accuracyM={fix?.accuracyM}
+      hasFix={fix !== null}
+      color={color}
+      busy={busy || waiting}
+      headingRef={headingRef}
+      statusRef={statusRef}
+      formRef={formRef}
+      onShare={() => acquire(true)}
+      onRetry={() => acquire(true)}
+      onContinue={() => void submit(true)}
+      onSkip={() => void submit(false)}
+      frontage={offerFrontage ? {
+        status: frontageStatus,
+        asked: frontageAsked,
+        buttonRef: frontageButtonRef,
+        onOpen: () => { pickerOpenedAtRef.current = Date.now(); },
+        onPick: pickFrontage,
+      } : undefined}
+    >
+      {normalised.map((f) => (
+        <FieldRow
+          key={f.key}
+          field={f}
+          value={values[f.key] ?? (f.type === 'checkbox' ? false : '')}
+          error={serverErrors[f.key] ?? clientErrors[f.key]}
+          color={color}
+          busy={busy || waiting}
+          onChange={(v) => {
+            setValues((p) => ({ ...p, [f.key]: v }));
+            setClientErrors((p) => p[f.key] ? { ...p, [f.key]: '' } : p);
+          }}
+        />
+      ))}
+    </LocationView>
+  );
+}
+
+/**
+ * The location screen for one state: pure presentation, so every state can be
+ * rendered and checked on its own. Colours and fonts come from the theme and
+ * every string from `copy.location` (white-label), never from literals.
+ * `children` are the descriptor fields, when the step asks for any.
+ */
+export function LocationView({ state, accuracyM, hasFix, color, busy, headingRef, statusRef, formRef, onShare, onRetry, onContinue, onSkip, frontage, children }: {
+  state: LocationState;
+  accuracyM?: number;
+  hasFix: boolean;
+  color: string; busy: boolean;
+  headingRef?: React.Ref<HTMLHeadingElement>;
+  statusRef?: React.Ref<HTMLDivElement>;
+  formRef?: React.Ref<HTMLFormElement>;
+  onShare: () => void;
+  onRetry: () => void;
+  /** Continue with whatever fix is held (none, when there is none). */
+  onContinue: () => void;
+  /** Continue without a location even when a fix is held. Defaults to onContinue. */
+  onSkip?: () => void;
+  /** The frontage photo row. Omitted when the step does not ask for a photo. */
+  frontage?: {
+    status: FrontageStatus;
+    /** Continue has asked for the photo: the hint stands out. */
+    asked?: boolean;
+    buttonRef?: React.Ref<HTMLButtonElement>;
+    /** The picker is about to open. */
+    onOpen?: () => void;
+    /** A file was chosen. `captureSupported`: the input implements `capture`. */
+    onPick: (file: File, captureSupported: boolean) => void;
+  };
+  children?: React.ReactNode;
+}) {
+  const t = useTheme();
+  const copy = useCopy();
+  const titleId = useId();
+  const subtitleId = useId();
+  const frontageHintId = useId();
+  const fileRef = useRef<HTMLInputElement>(null);
+  const status = statusFor(state, accuracyM, copy?.location);
+  const toneColor = status.tone === 'ok' ? t.success : status.tone === 'warn' ? t.warning : t.muted;
+  const skipLabel = txt(copy?.location?.skip, 'Continue without location');
+  const continueLabel = busy ? txt(copy?.buttons?.submitting, 'Submitting…') : hasFix ? txt(copy?.buttons?.continue, 'Continue') : skipLabel;
+  const skip = onSkip ?? onContinue;
+  // Enter in a descriptor field is an implicit submit. It must not skip the
+  // location before the person has chosen, nor cut a sample short: in those
+  // two states only the buttons act.
+  const buttonsOnly = state === 'explain' || state === 'acquiring';
+
+  return (
+    <form
+      ref={formRef}
+      aria-labelledby={titleId}
+      aria-describedby={subtitleId}
+      noValidate
+      style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', maxWidth: 380 }}
+      onSubmit={(e) => { e.preventDefault(); if (!buttonsOnly) onContinue(); }}
+    >
+      <div style={{ marginBottom: 2 }}>
+        <h1 id={titleId} ref={headingRef} tabIndex={-1} style={{ fontSize: 24, fontWeight: 700, margin: 0, color: t.fg, fontFamily: t.fontDisplay, letterSpacing: '-0.01em', outline: 'none' }}>
+          {txt(copy?.location?.title, 'Confirm where you are')}
+        </h1>
+        <p id={subtitleId} style={{ color: t.muted, margin: '6px 0 0', fontFamily: t.fontBody, fontSize: 15 }}>
+          {txt(copy?.location?.subtitle, 'We read your location once, now, to confirm you are at this address. Nothing is tracked after this step.')}
+        </p>
+      </div>
+
+      {/* Always in the tree, so a screen reader hears each change of state. */}
+      <div
+        ref={statusRef}
+        role="status"
+        aria-live="polite"
+        tabIndex={-1}
+        style={status.text ? {
+          display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px',
+          border: `1px solid ${t.border}`, borderRadius: t.radius, background: t.card,
+          color: t.fg, fontFamily: t.fontBody, fontSize: 14, outline: 'none',
+        } : { outline: 'none' }}
+      >
+        {status.text && (
+          <>
+            {state === 'acquiring' ? (
+              <span aria-hidden="true" className="usesense-flow-locating" style={{
+                flex: '0 0 16px', width: 16, height: 16, boxSizing: 'border-box', borderRadius: '50%',
+                border: `2px solid ${t.border}`, borderTopColor: color,
+              }}>
+                <style>{LOCATING_CSS}</style>
+              </span>
+            ) : (
+              <span aria-hidden="true" style={{ flex: '0 0 16px', textAlign: 'center', fontWeight: 700, color: toneColor }}>{state === 'ready' ? '✓' : '!'}</span>
+            )}
+            <span style={{ flex: 1 }}>{status.text}</span>
+          </>
+        )}
+      </div>
+
+      {canRetryLocation(state) && (
+        <button
+          type="button"
+          onClick={onRetry}
+          disabled={busy}
+          style={{
+            alignSelf: 'flex-start', background: 'none', border: 'none', padding: '6px 0', cursor: busy ? 'default' : 'pointer',
+            color, fontFamily: t.fontBody, fontSize: 14, fontWeight: 600, textDecoration: 'underline',
+          }}
+        >
+          {txt(copy?.location?.retry, txt(copy?.buttons?.tryAgain, 'Try again'))}
+        </button>
+      )}
+
+      {children}
+
+      {frontage && (() => {
+        // Held while a photo uploads (one at a time) and while submitting.
+        const held = busy || frontage.status === 'uploading';
+        const line = frontage.status === 'uploading' ? { text: txt(copy?.location?.frontageUploading, 'Adding your photo…'), tone: t.muted }
+          : frontage.status === 'done' ? { text: txt(copy?.location?.frontageDone, 'Photo added.'), tone: t.success }
+          : frontage.status === 'failed' ? { text: txt(copy?.location?.frontageFailed, 'That photo did not upload. You can try again, or continue without it.'), tone: t.warning }
+          : null;
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              hidden
+              tabIndex={-1}
+              aria-hidden="true"
+              disabled={held}
+              onChange={(e) => {
+                const input = e.currentTarget;
+                const file = input.files?.[0];
+                const captureSupported = 'capture' in input;
+                // Cleared so choosing the same file again still fires.
+                input.value = '';
+                if (file) frontage.onPick(file, captureSupported);
+              }}
+            />
+            <button
+              ref={frontage.buttonRef}
+              type="button"
+              disabled={held}
+              aria-describedby={frontageHintId}
+              onClick={() => { frontage.onOpen?.(); fileRef.current?.click(); }}
+              style={{
+                background: t.card, color: t.fg, border: `1px solid ${t.border}`, borderRadius: t.buttonRadius, padding: '12px 16px',
+                fontSize: 15, fontWeight: 600, fontFamily: t.fontBody, cursor: held ? 'default' : 'pointer', opacity: held ? 0.5 : 1, width: '100%',
+              }}
+            >
+              {txt(copy?.location?.frontageLabel, 'Add a photo of the building')}
+            </button>
+            <span id={frontageHintId} style={{ color: frontage.asked && frontage.status !== 'done' ? t.warning : t.muted, fontWeight: frontage.asked && frontage.status !== 'done' ? 600 : 400, fontFamily: t.fontBody, fontSize: 12 }}>
+              {txt(copy?.location?.frontageHint, 'A photo of the building is needed for this step. If you cannot take one, you can still continue.')}
+            </span>
+            {/* Its own live region: the photo never speaks through the location's. */}
+            <div role="status" aria-live="polite" style={{ color: line?.tone ?? t.muted, fontFamily: t.fontBody, fontSize: 13, minHeight: line ? undefined : 0 }}>
+              {line?.text ?? ''}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Never disabled by the location state: only an in-flight submit holds
+          these, so nobody is stuck on a permission or a slow fix. */}
+      {state === 'explain' ? (
+        <>
+          <PrimaryButton color={color} disabled={busy} onClick={onShare}>{txt(copy?.location?.allow, 'Share my location')}</PrimaryButton>
+          <SecondaryButton disabled={busy} onClick={skip}>{skipLabel}</SecondaryButton>
+        </>
+      ) : (
+        <>
+          {/* While sampling this is a plain button, so only a press continues.
+              Afterwards it is the form's submit button and Enter works too. */}
+          <PrimaryButton color={color} disabled={busy} onClick={buttonsOnly ? onContinue : undefined}>{continueLabel}</PrimaryButton>
+          {/* A fix in hand is offered, never imposed. */}
+          {hasFix && <SecondaryButton disabled={busy} onClick={skip}>{skipLabel}</SecondaryButton>}
+        </>
+      )}
+    </form>
+  );
+}
+
+// The locating indicator turns; with reduced motion it stays a still ring.
+const LOCATING_CSS = '.usesense-flow-locating{animation:usesense-flow-locating 0.9s linear infinite}'
+  + '@keyframes usesense-flow-locating{to{transform:rotate(360deg)}}'
+  + '@media (prefers-reduced-motion: reduce){.usesense-flow-locating{animation:none}}';
+
 function FormSurface({ fields, color, busy, serverErrors, onSubmit }: {
   fields: (string | FormField)[]; color: string; busy: boolean;
   serverErrors: Record<string, string>;
@@ -545,6 +1091,9 @@ function FieldRow({ field, value, error, color, busy, onChange }: {
   const label = field.label ?? humanise(field.key);
   const required = field.required !== false;
   const [focused, setFocused] = useState(false);
+  // An error is tied to its control and announced when it appears.
+  const errorId = useId();
+  const invalidProps = error ? { 'aria-invalid': true, 'aria-describedby': errorId } as const : {};
   const borderColor = error ? t.destructive : focused ? color : t.border;
   const inputStyle: React.CSSProperties = {
     padding: '12px 14px', border: `1px solid ${borderColor}`, borderRadius: 12, fontSize: 16, width: '100%', boxSizing: 'border-box',
@@ -560,13 +1109,13 @@ function FieldRow({ field, value, error, color, busy, onChange }: {
       <span style={{ fontWeight: 600, color: t.fg }}>{label}{required && <span style={{ color: t.destructive }}> *</span>}</span>
       {input}
       {field.hint && !error && <span style={{ color: t.muted, fontSize: 12 }}>{field.hint}</span>}
-      {error && <span style={{ color: t.destructive, fontSize: 12 }}>{error}</span>}
+      {error && <span id={errorId} role="alert" style={{ color: t.destructive, fontSize: 12 }}>{error}</span>}
     </label>
   );
 
   if (field.type === 'country') {
     return wrap(
-      <select disabled={busy} style={inputStyle} value={(value as string) ?? ''} {...focusProps} onChange={(e) => onChange(e.target.value)}>
+      <select disabled={busy} style={inputStyle} value={(value as string) ?? ''} {...focusProps} {...invalidProps} onChange={(e) => onChange(e.target.value)}>
         <option value="">{field.placeholder ?? 'Select a country…'}</option>
         {(field.allowed_countries ?? []).map((iso) => <option key={iso} value={iso}>{iso}</option>)}
       </select>,
@@ -574,7 +1123,7 @@ function FieldRow({ field, value, error, color, busy, onChange }: {
   }
   if (field.type === 'select') {
     return wrap(
-      <select disabled={busy} style={inputStyle} value={(value as string) ?? ''} {...focusProps} onChange={(e) => onChange(e.target.value)}>
+      <select disabled={busy} style={inputStyle} value={(value as string) ?? ''} {...focusProps} {...invalidProps} onChange={(e) => onChange(e.target.value)}>
         <option value="">{field.placeholder ?? 'Select…'}</option>
         {(field.options ?? []).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>,
@@ -584,11 +1133,11 @@ function FieldRow({ field, value, error, color, busy, onChange }: {
     return (
       <label style={{ display: 'flex', alignItems: 'flex-start', gap: 10, fontSize: 14, fontFamily: t.fontBody, background: t.card, border: `1px solid ${t.border}`, borderRadius: 12, padding: '12px 14px' }}>
         <input type="checkbox" disabled={busy} checked={value === true} style={{ accentColor: color, marginTop: 3, width: 16, height: 16 }}
-          onChange={(e) => onChange(e.target.checked)} />
+          {...invalidProps} onChange={(e) => onChange(e.target.checked)} />
         <span style={{ flex: 1, color: t.fg }}>
           {label}{required && <span style={{ color: t.destructive }}> *</span>}
           {field.hint && !error && <span style={{ display: 'block', color: t.muted, fontSize: 12, marginTop: 2 }}>{field.hint}</span>}
-          {error && <span style={{ display: 'block', color: t.destructive, fontSize: 12, marginTop: 2 }}>{error}</span>}
+          {error && <span id={errorId} role="alert" style={{ display: 'block', color: t.destructive, fontSize: 12, marginTop: 2 }}>{error}</span>}
         </span>
       </label>
     );
@@ -609,6 +1158,7 @@ function FieldRow({ field, value, error, color, busy, onChange }: {
       placeholder={field.placeholder}
       value={(value as string) ?? ''}
       {...focusProps}
+      {...invalidProps}
       onChange={(e) => onChange(e.target.value)}
       disabled={busy}
     />,

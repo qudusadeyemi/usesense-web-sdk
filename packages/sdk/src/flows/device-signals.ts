@@ -9,10 +9,17 @@
  * Server contract: docs/sdk/device-trust-protocol.md in usesense-watchtower.
  */
 
+import { LOCATION_CAPABILITY } from './location';
+
 export const DEVICE_SIGNALS_CAPABILITY = 'device_signals_v1';
 
-/** Capabilities the flow runner declares to the SDK Runner endpoints. */
-export const FLOW_RUNNER_CAPABILITIES: string[] = [DEVICE_SIGNALS_CAPABILITY];
+/**
+ * Capabilities the flow runner declares to the SDK Runner endpoints, in
+ * `client.capabilities` on every POST and comma-separated in `?caps=` on
+ * load. The server sends a capture kind only to a client that declared it,
+ * so each new kind adds its string here.
+ */
+export const FLOW_RUNNER_CAPABILITIES: string[] = [DEVICE_SIGNALS_CAPABILITY, LOCATION_CAPABILITY];
 
 /**
  * Server codes after which the run should be re-read instead of failing: the

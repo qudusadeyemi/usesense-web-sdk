@@ -86,14 +86,14 @@ export { flows, FlowRunner, createFlowsClient, FlowError } from './flows';
 export {
   resolveTheme, mergeAppearance, injectBrandFonts, flowThemeToEngineTheme, LIGHT_THEME, DARK_THEME,
   collectDeviceBinding, deviceBindingFrom, waitForForeground, deviceSignalsNeedsReload,
-  DEVICE_SIGNALS_CAPABILITY, FLOW_RUNNER_CAPABILITIES,
+  DEVICE_SIGNALS_CAPABILITY, FLOW_RUNNER_CAPABILITIES, LOCATION_CAPABILITY,
 } from './flows';
 export type {
   FlowTheme, ThemePreference, FlowAppearance, AppearanceColors, AppearanceTypography, AppearanceShape,
   AppearanceIcons, AppearanceLoader, FlowCopy, DeviceBinding, ForegroundEnv, FlowClientContext,
 } from './flows';
 export type {
-  CameraFacing, CaptureHints,
+  CameraFacing, CaptureHints, CaptureRung,
   FlowsClient, FlowsClientOptions, InitSessionResponse, UploadDocumentResponse,
   FlowErrorCode, FlowOutcome, FlowRunResult, FlowRunState, FlowRunView,
   FormField, FormFieldError, FormFieldType,

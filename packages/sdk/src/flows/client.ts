@@ -11,7 +11,7 @@
  */
 
 import { SDK_CAPABILITIES } from '../capture/step-up-round';
-import { DEVICE_SIGNALS_CAPABILITY, FLOW_RUNNER_CAPABILITIES, type DeviceBinding } from './device-signals';
+import { FLOW_RUNNER_CAPABILITIES, type DeviceBinding } from './device-signals';
 import { FlowError, type FlowRunView } from './types';
 import { resolveClientContext } from '../client-context';
 import { apiOrigin } from '../utils/api-base';
@@ -153,9 +153,10 @@ export function createFlowsClient(opts: FlowsClientOptions): FlowsClient {
   }
 
   return {
-    // Both declare device_signals_v1 so a Device Trust step is served as a
-    // device capture rather than settled from the network alone.
-    get: () => send<FlowRunView>({ method: 'GET', suffix: `?caps=${DEVICE_SIGNALS_CAPABILITY}` }),
+    // Both declare every capability: device_signals_v1 so a Device Trust step
+    // is served as a device capture rather than settled from the network
+    // alone, location_v1 so a location step is served at all.
+    get: () => send<FlowRunView>({ method: 'GET', suffix: `?caps=${FLOW_RUNNER_CAPABILITIES.join(',')}` }),
     advance: (inputs) => send<FlowRunView>({ method: 'POST', suffix: '/advance', body: { inputs, client: { capabilities: FLOW_RUNNER_CAPABILITIES } } }),
     submitDeviceSignals: (nonce, channelIntegrity) => send<FlowRunView>({
       method: 'POST', suffix: '/device-signals',

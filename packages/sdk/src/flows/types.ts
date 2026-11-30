@@ -110,6 +110,20 @@ export interface CaptureHints {
   allowTorch?: boolean;
 }
 
+/**
+ * How a position was established, strongest first. Part of the frozen
+ * `location` wire contract (docs/sdk-specs/location-capture-contract.md in the
+ * watchtower repo), so the values never change.
+ */
+export type CaptureRung =
+  | 'validated_autocomplete'
+  | 'at_the_door'
+  | 'passive_inference'
+  | 'walk_trace'
+  | 'spoken_description'
+  | 'neighbour_match'
+  | 'agent_visit';
+
 export type PendingAction =
   | { kind: 'capture'; capture: 'face'; toolId?: string; camera?: CameraFacing }
   | {
@@ -130,6 +144,43 @@ export type PendingAction =
       captureHints?: CaptureHints;
     }
   | { kind: 'capture'; capture: 'form'; fields: (string | FormField)[] }
+  /**
+   * One foreground location reading (the "here now" burst). Sent only to a
+   * client that declared `location_v1`. Every field but `kind` and `capture`
+   * is optional. The shape is frozen: see location-capture-contract.md.
+   */
+  | {
+      kind: 'capture';
+      capture: 'location';
+      toolId?: string;
+      /**
+       * Which rung to attempt. The client may achieve a lower one and report
+       * it; it must never report a higher one than it performed.
+       */
+      locationRung?: CaptureRung;
+      /**
+       * Target horizontal accuracy in metres. Advisory, never a gate: sampling
+       * stops early when it is reached, and otherwise the best fix is sent
+       * with the accuracy actually achieved.
+       */
+      locationAccuracyTargetM?: number;
+      /** Upper bound on sampling time. The web never samples longer than 10 s. */
+      locationMaxWaitMs?: number;
+      /**
+       * The server may ask for a photo of the building alongside the
+       * position. The screen then offers one, uploads it through the document
+       * endpoint and sends the id as `frontage_document_id`. It is asked for
+       * once and never required: the person can always continue without it.
+       */
+      requireFrontagePhoto?: boolean;
+      /**
+       * The server may ask for a hardware-attested position. The web has no
+       * attestation, so it always submits `attested: false`.
+       */
+      requireAttestation?: boolean;
+      /** Descriptors collected alongside the position. Same shape as `fields`. */
+      descriptorFields?: (string | FormField)[];
+    }
   /** Device Trust with no camera: post the device's signals with `nonce`. */
   | { kind: 'capture'; capture: 'device'; toolId?: string; nonce?: string }
   | {
