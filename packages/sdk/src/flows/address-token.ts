@@ -28,7 +28,7 @@ import { SDK_CAPABILITIES } from '../capture/step-up-round';
 import { resolveClientContext } from '../client-context';
 import { apiOrigin } from '../utils/api-base';
 import { readError, type InitSessionResponse } from './client';
-import { FlowError } from './types';
+import { FlowError, type SubjectAddress } from './types';
 import type { WireBurst } from './check-in';
 import type { ConsentBody } from './address-client';
 
@@ -123,6 +123,14 @@ export interface AddressToken {
   expiresAt: string | null;
   windowId: string | null;
   claimId: string | null;
+  /**
+   * Whose address this is, short form (contract): shown before anything is
+   * asked, without starting a face session. Undefined when the server did
+   * not send the field at all (older servers); null when it has none.
+   */
+  subjectAddress?: SubjectAddress | null;
+  /** The operator's display name; undefined when not sent, null when none. */
+  operatorName?: string | null;
 }
 
 /**
@@ -191,11 +199,16 @@ export function createAddressTokenClient(opts: { apiBaseUrl?: string; fetcher?: 
   }
   return {
     exchange: async (code, binding) => {
-      const r = await send<{ token?: string; token_type?: string; expires_at?: string; window_id?: string | null; claim_id?: string | null }>(
-        '/v1/address/tokens/exchange', { code, binding },
-      );
+      const r = await send<{
+        token?: string; token_type?: string; expires_at?: string; window_id?: string | null; claim_id?: string | null;
+        subject_address?: SubjectAddress | null; operator_name?: string | null;
+      }>('/v1/address/tokens/exchange', { code, binding });
       if (!r || typeof r.token !== 'string' || !r.token) throw new FlowError('token_invalid', 'The link could not be opened');
-      return { token: r.token, tokenType: r.token_type ?? '', expiresAt: r.expires_at ?? null, windowId: r.window_id ?? null, claimId: r.claim_id ?? null };
+      return {
+        token: r.token, tokenType: r.token_type ?? '', expiresAt: r.expires_at ?? null, windowId: r.window_id ?? null, claimId: r.claim_id ?? null,
+        ...('subject_address' in r ? { subjectAddress: r.subject_address ?? null } : {}),
+        ...('operator_name' in r ? { operatorName: r.operator_name ?? null } : {}),
+      };
     },
     // `purpose` is what the route reads; the client context and capabilities
     // are the extra fields the in-run init-session carries, ignored if unknown.

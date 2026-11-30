@@ -143,7 +143,7 @@ It reads the one-time `code` from the page's address and removes it from the add
 
 A browser cannot attest: a web check-in is never sent with an `attestation`, the server sets its tier to `none`, and a person reviews it. The web ignores any `attestation_nonce` it is given. If the server refuses one try (no consent on record, a face session that is stale or already used), nothing is recorded and the person is taken back to the start of the check-in to do it again. At most six check-ins can be started per window per day; after that the page says to try again tomorrow.
 
-The check-in explanation says whose address it is for (in a run from the step's `subject_address` and `operator_name`; from a link from the same fields on the face session it starts as the page opens, which it then uses for the selfie) ("Checking in for your address in Ikeja, Lagos, for Your bank."), leaving out a part that is missing. Pass `link` to give it the link yourself instead of the page's address; when that is the page's own address (`location.href`), the code is removed from the address bar just the same.
+The check-in explanation says whose address it is for (in a run from the step's `subject_address` and `operator_name`; from a link from the same fields on the token exchange answer, so opening a link starts no face session: the session is started only when the person goes on to the selfie) ("Checking in for your address in Ikeja, Lagos, for Your bank."), leaving out a part that is missing. Pass `link` to give it the link yourself instead of the page's address; when that is the page's own address (`location.href`), the code is removed from the address bar just the same.
 
 ## Keep your API key off the device
 

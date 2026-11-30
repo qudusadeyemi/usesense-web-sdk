@@ -159,28 +159,70 @@ describe('the check-in from a link, revised', () => {
     expect(calls[0].body.code).toBe('xc_1');
   });
 
-  it('shows whose address it is from the init-session, before anything is asked, and uses that session for the selfie', async () => {
-    const calls = server({ '/check-ins/init-session': () => new Response(JSON.stringify({ session_id: 'sess_open', session_token: 'st', nonce: 'n', policy: {}, upload: {}, geometric_coherence: null, environment: 'production', subject_address: { area: 'Ikeja', region: 'Lagos' }, operator_name: 'XYZ Bank' }), { status: 200 }) });
+  it('shows whose address it is from the exchange, before any face session, and starts the session only at the selfie', async () => {
+    const calls = server({ '/tokens/exchange': () => new Response(JSON.stringify({ token: TOKEN, token_type: 'observation', window_id: 'win_1', attestation_tier: 'none', subject_address: { area: 'Ikeja', region: 'Lagos' }, operator_name: 'XYZ Bank' }), { status: 200 }) });
     await act(async () => { root.render(<CheckInApp options={{ apiBaseUrl: 'https://api.example', link: 'https://bank.example/c#w=win_1&code=xc_1' }} onResult={() => {}} onError={() => {}} />); });
     await flush();
     expect(host.textContent).toMatch(/Checking in for your address in Ikeja, Lagos, for XYZ Bank\./);
-    expect(calls.map((c) => c.url.replace('https://api.example', ''))).toEqual(['/v1/address/tokens/exchange', '/v1/address/windows/win_1/check-ins/init-session']);
+    // Opening the link spent no face session.
+    expect(calls.map((c) => c.url.replace('https://api.example', ''))).toEqual(['/v1/address/tokens/exchange']);
     await click('Start check-in');
     await flush();
     await click('Continue to selfie');
     await flush();
-    await click('engine sess_open');
+    await click('engine');
     await flush();
-    // One session: the one started on opening.
-    expect(calls.filter((c) => c.url.endsWith('/init-session'))).toHaveLength(1);
-    expect(calls.find((c) => c.url.endsWith('/check-ins'))!.body.session_id).toBe('sess_open');
+    expect(calls.map((c) => c.url.replace('https://api.example', ''))).toEqual([
+      '/v1/address/tokens/exchange',
+      '/v1/address/windows/win_1/consents',
+      '/v1/address/windows/win_1/check-ins/init-session',
+      '/v1/address/windows/win_1/check-ins',
+    ]);
   });
 
-  it('shows no whose-address line when the init-session says neither', async () => {
-    server({ '/check-ins/init-session': () => new Response(JSON.stringify({ session_id: 's', session_token: 'st', nonce: 'n', policy: {}, upload: {}, geometric_coherence: null, environment: 'production', subject_address: null, operator_name: null }), { status: 200 }) });
+  it('shows no whose-address line when the exchange says neither', async () => {
+    server({ '/tokens/exchange': () => new Response(JSON.stringify({ token: TOKEN, window_id: 'win_1', subject_address: null, operator_name: null }), { status: 200 }) });
     await act(async () => { root.render(<CheckInApp options={{ apiBaseUrl: 'https://api.example', link: 'https://bank.example/c#w=win_1&code=xc_1' }} onResult={() => {}} onError={() => {}} />); });
     await flush();
     expect(button('Start check-in')).toBeDefined();
+    expect(host.textContent).not.toMatch(/Checking in for your address/);
+  });
+
+  it('falls back to the init-session fields only when the exchange did not send them', async () => {
+    const initWith = (extra: object) => () => new Response(JSON.stringify({ session_id: 's1', session_token: 'st', nonce: 'n', policy: {}, upload: {}, geometric_coherence: null, environment: 'production', subject_address: { region: 'Oyo' }, operator_name: 'From init', ...extra }), { status: 200 });
+    // An exchange without the fields (an older server); the first try is refused, so the explanation shows again.
+    let refuse = true;
+    server({
+      '/check-ins/init-session': initWith({}),
+      '/check-ins': () => { if (refuse) { refuse = false; return new Response(JSON.stringify({ error: 'used', code: 'session_used' }), { status: 409 }); } return new Response(JSON.stringify({ result: 'counted', message_key: 'check_in.counted' }), { status: 200 }); },
+    });
+    await act(async () => { root.render(<CheckInApp options={{ apiBaseUrl: 'https://api.example', link: 'https://bank.example/c#w=win_1&code=xc_1' }} onResult={() => {}} onError={() => {}} />); });
+    await flush();
+    expect(host.textContent).not.toMatch(/Checking in for your address/);
+    await click('Start check-in');
+    await flush();
+    await click('Continue to selfie');
+    await flush();
+    await click('engine');
+    await flush();
+    expect(host.textContent).toMatch(/Checking in for your address in Oyo, for From init\./);
+  });
+
+  it('keeps the exchange\'s answer over the init-session\'s when the exchange sent the fields', async () => {
+    let refuse = true;
+    server({
+      '/tokens/exchange': () => new Response(JSON.stringify({ token: TOKEN, window_id: 'win_1', subject_address: null, operator_name: null }), { status: 200 }),
+      '/check-ins/init-session': () => new Response(JSON.stringify({ session_id: 's1', session_token: 'st', nonce: 'n', policy: {}, upload: {}, geometric_coherence: null, environment: 'production', subject_address: { region: 'Oyo' }, operator_name: 'From init' }), { status: 200 }),
+      '/check-ins': () => { if (refuse) { refuse = false; return new Response(JSON.stringify({ error: 'used', code: 'session_used' }), { status: 409 }); } return new Response('{}', { status: 200 }); },
+    });
+    await act(async () => { root.render(<CheckInApp options={{ apiBaseUrl: 'https://api.example', link: 'https://bank.example/c#w=win_1&code=xc_1' }} onResult={() => {}} onError={() => {}} />); });
+    await flush();
+    await click('Start check-in');
+    await flush();
+    await click('Continue to selfie');
+    await flush();
+    await click('engine');
+    await flush();
     expect(host.textContent).not.toMatch(/Checking in for your address/);
   });
 
@@ -233,8 +275,12 @@ describe('the check-in from a link, revised', () => {
     server({ '/check-ins/init-session': () => new Response(JSON.stringify({ error: 'too many', code: 'rate_limited' }), { status: 429 }) });
     await act(async () => { root.render(<CheckInApp options={{ apiBaseUrl: 'https://api.example', link: 'https://bank.example/c#w=win_1&code=xc_1' }} onResult={() => {}} onError={() => {}} />); });
     await flush();
-    // The session is started on opening, so the limit shows before anything is asked.
-    expect(button('Start check-in')).toBeUndefined();
+    // Opening spends no session: the limit shows when the selfie is started.
+    expect(host.textContent).not.toMatch(/No more check-ins/);
+    await click('Start check-in');
+    await flush();
+    await click('Continue to selfie');
+    await flush();
     expect(host.textContent).toMatch(/No more check-ins can be started today/);
     expect(host.textContent).toMatch(/Try again tomorrow/);
   });
