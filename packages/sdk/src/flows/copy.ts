@@ -40,6 +40,12 @@ export interface FlowCopy {
    * the status line for each state. `{accuracy}` in `foundAccuracy` is the
    * accuracy achieved, in whole metres. `blocked` is shown when the embedding
    * page's permissions policy forbids geolocation.
+   *
+   * The `frontage` keys are the photo of the building, offered when the step
+   * asks for one: `frontageLabel` is the button, `frontageHint` the line
+   * under it, and `frontageUploading`, `frontageDone` and `frontageFailed`
+   * its own status line. The first, second, fourth and fifth are shared with
+   * the iOS and Android SDKs.
    */
   location?: {
     title?: string; subtitle?: string;
@@ -47,6 +53,8 @@ export interface FlowCopy {
     acquiring?: string; found?: string; foundAccuracy?: string;
     denied?: string; timeout?: string; unavailable?: string;
     unsupported?: string; insecure?: string; blocked?: string;
+    frontageLabel?: string; frontageHint?: string;
+    frontageUploading?: string; frontageDone?: string; frontageFailed?: string;
   };
 
   /** Document capture surfaces. */

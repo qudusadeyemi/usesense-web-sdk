@@ -560,8 +560,8 @@ describe('location screen: from browser condition to what is submitted', () => {
     });
   });
 
-  it('never renders a file input, so a gallery photo cannot stand in for a frontage photo', async () => {
-    await mount(fakeEnv().env, { ...ACTION, requireFrontagePhoto: true });
+  it('renders no file input unless the step asks for a frontage photo', async () => {
+    await mount(fakeEnv().env);
     expect(host.querySelector('input[type="file"]')).toBeNull();
   });
 

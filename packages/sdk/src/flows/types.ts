@@ -167,9 +167,10 @@ export type PendingAction =
       /** Upper bound on sampling time. The web never samples longer than 10 s. */
       locationMaxWaitMs?: number;
       /**
-       * The server may ask for a frontage photo alongside the position. The
-       * web does not take one on this screen (door photos have their own
-       * capture kind), so `frontage_document_id` is simply not sent.
+       * The server may ask for a photo of the building alongside the
+       * position. The screen then offers one, uploads it through the document
+       * endpoint and sends the id as `frontage_document_id`. It is asked for
+       * once and never required: the person can always continue without it.
        */
       requireFrontagePhoto?: boolean;
       /**

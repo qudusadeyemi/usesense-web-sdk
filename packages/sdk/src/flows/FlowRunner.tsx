@@ -26,6 +26,7 @@ import {
   buildLocationInputs, canRetryLocation, initialLocationState, queryLocationPermission, readLocationEnv, sampleBestFix, statusFor,
   type LocationEnv, type LocationState, type PositionFix,
 } from './location';
+import { FRONTAGE_DOCUMENT_TYPE, FRONTAGE_SUBMIT_WAIT_MS, frontageCaptureMethod, prepareFrontagePhoto } from './frontage';
 import { FlowError, type CameraFacing, type CaptureHints, type FlowRunResult, type FlowRunView, type FormField, type IdTypeOption, type InfoAction, type InfoBulletIcon, type PendingAction, type RunFlowOptions } from './types';
 import { assessDocumentFrame, DEFAULT_DOCUMENT_THRESHOLDS, guidanceFor, isCaptureReady } from './capture-quality';
 import { isPdf, pdfFirstPageToJpegBase64 } from './pdf';
@@ -305,6 +306,16 @@ function RunnerBody({
         stepKey={stepKey}
         locationDraft={locationDraftRef.current?.stepKey === stepKey ? locationDraftRef.current.draft : undefined}
         onLocationDraft={(draft) => { locationDraftRef.current = { stepKey, draft }; }}
+        // The photo of the building on a location step. Deliberately not the
+        // document path below: no loading screen, no advance, and a failure
+        // is the surface's to report, never the run's.
+        onUploadFrontage={async (data, captureMethod) => {
+          const r = await clientRef.current.uploadDocument({
+            data, mimeType: 'image/jpeg', side: 'single', documentType: FRONTAGE_DOCUMENT_TYPE, captureMethod,
+          });
+          if (r.status === 'failed' || !r.document_id) throw new FlowError('unknown', r.message ?? 'The photo was not stored');
+          return r.document_id;
+        }}
         onCancel={() => void clientRef.current.cancel().then(setView).catch(fail)}
         onStartFace={async (toolId) => {
           setBusy(true);
@@ -373,6 +384,8 @@ interface SurfaceProps {
   /** What was entered on this location step before a rejected submit. */
   locationDraft?: LocationDraft;
   onLocationDraft: (draft: LocationDraft) => void;
+  /** Store a location step's frontage photo (base64 JPEG); resolves to its document id. */
+  onUploadFrontage: (base64: string, captureMethod: 'camera' | 'upload') => Promise<string>;
   onStartFace: (toolId?: string) => void;
   onSubmitForm: (values: Record<string, string | number | boolean>) => void;
   onSubmitConsent: () => void;
@@ -402,6 +415,7 @@ function Surface(props: SurfaceProps) {
       serverErrors={props.fieldErrors}
       draft={props.locationDraft}
       onDraft={props.onLocationDraft}
+      onUploadFrontage={props.onUploadFrontage}
       onSubmit={props.onSubmitForm}
     />;
   }
@@ -513,7 +527,14 @@ export interface LocationDraft {
   fix: PositionFix | null;
   /** The state the screen was in. */
   state: LocationState;
+  /** Id of the frontage photo, once it has uploaded. */
+  frontageDocumentId?: string | null;
+  /** Whether Continue has already asked for the frontage photo once. */
+  frontageAsked?: boolean;
 }
+
+/** Where the frontage photo is: not added, on its way, stored, or not stored. */
+export type FrontageStatus = 'idle' | 'uploading' | 'done' | 'failed';
 
 /**
  * Location capture: one foreground reading (the "here now" burst).
@@ -540,16 +561,26 @@ export interface LocationDraft {
  * and the draft is restored: the descriptors, the fix and the state it was
  * in, so one bad field never costs the person their location.
  *
- * `env` is the browser seam (geolocation, secure context, permissions), for
- * tests.
+ * When the step asks for a frontage photo (`requireFrontagePhoto`) the screen
+ * offers one row for it. The photo is downscaled, uploaded on its own through
+ * `onUploadFrontage` and its id sent as `frontage_document_id`. It has its
+ * own status line and never touches the location's. Continue asks for it
+ * once and then lets the person through without it; a Continue pressed while
+ * the upload is in flight waits for it, up to FRONTAGE_SUBMIT_WAIT_MS.
+ *
+ * `env` is the browser seam (geolocation, secure context, permissions) and
+ * `preparePhoto` the image seam (decode, downscale, encode), for tests.
  */
-export function LocationSurface({ action, color, busy, serverErrors, onSubmit, draft, onDraft, env }: {
+export function LocationSurface({ action, color, busy, serverErrors, onSubmit, draft, onDraft, onUploadFrontage, preparePhoto, env }: {
   action: Extract<PendingAction, { kind: 'capture'; capture: 'location' }>;
   color: string; busy: boolean;
   serverErrors: Record<string, string>;
   onSubmit: (values: Record<string, string | number | boolean>) => void;
   draft?: LocationDraft;
   onDraft?: (draft: LocationDraft) => void;
+  /** Store the photo (base64 JPEG) and resolve to its document id. Without it no photo is offered. */
+  onUploadFrontage?: (base64: string, captureMethod: 'camera' | 'upload') => Promise<string>;
+  preparePhoto?: (file: Blob) => Promise<string>;
   env?: LocationEnv;
 }) {
   const envRef = useRef<LocationEnv | null>(null);
@@ -588,6 +619,62 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, d
   const focusStatusRef = useRef(false);
   const actionRef = useRef(action);
   actionRef.current = action;
+  const fixRef = useRef(fix);
+  fixRef.current = fix;
+
+  // The frontage photo. The id and the upload in flight live in refs because
+  // Continue reads them after an await; the status is what the row shows.
+  const offerFrontage = action.requireFrontagePhoto === true && onUploadFrontage !== undefined;
+  const [frontageStatus, setFrontageStatus] = useState<FrontageStatus>(draft?.frontageDocumentId ? 'done' : 'idle');
+  const [frontageAsked, setFrontageAsked] = useState(draft?.frontageAsked === true);
+  const frontageAskedRef = useRef(frontageAsked);
+  const frontageIdRef = useRef<string | null>(draft?.frontageDocumentId ?? null);
+  // Resolves to the document id, or null when the photo could not be stored.
+  const frontageUploadRef = useRef<Promise<string | null> | null>(null);
+  const frontageGenRef = useRef(0);
+  const frontageButtonRef = useRef<HTMLButtonElement>(null);
+  const pickerOpenedAtRef = useRef<number | undefined>(undefined);
+  // True while Continue is waiting on an upload: the screen is held like a submit.
+  const [waiting, setWaiting] = useState(false);
+  const waitingRef = useRef(false);
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    // After this the step has changed: a late upload must not touch anything.
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  const askForFrontage = () => {
+    frontageAskedRef.current = true;
+    setFrontageAsked(true);
+    // The button is described by its hint, so focusing it reads the ask out.
+    frontageButtonRef.current?.focus();
+  };
+
+  const pickFrontage = (file: File, captureSupported: boolean) => {
+    if (!onUploadFrontage || frontageUploadRef.current) return;
+    const gen = ++frontageGenRef.current;
+    const captureMethod = frontageCaptureMethod({
+      captureSupported, fileLastModified: file.lastModified, pickerOpenedAt: pickerOpenedAtRef.current,
+    });
+    frontageIdRef.current = null;
+    setFrontageStatus('uploading');
+    const upload: Promise<string | null> = (async () => {
+      try {
+        const base64 = await (preparePhoto ?? prepareFrontagePhoto)(file);
+        return (await onUploadFrontage(base64, captureMethod)) || null;
+      } catch {
+        return null;
+      }
+    })();
+    frontageUploadRef.current = upload;
+    void upload.then((id) => {
+      if (!mountedRef.current || frontageGenRef.current !== gen) return;
+      frontageUploadRef.current = null;
+      frontageIdRef.current = id;
+      setFrontageStatus(id ? 'done' : 'failed');
+    });
+  };
 
   const acquire = useCallback((fromUser: boolean) => {
     const geo = envRef.current?.geolocation;
@@ -639,7 +726,8 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, d
   }, [state]);
 
   // `withFix` false is "Continue without location": the fix in hand stays here.
-  const submit = (withFix: boolean) => {
+  const submit = async (withFix: boolean) => {
+    if (waitingRef.current) return;
     const next: Record<string, string> = {};
     for (const f of normalised) {
       const err = validateFieldValue(f, values[f.key] ?? '');
@@ -653,12 +741,51 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, d
       else if (f.type === 'number' && raw !== '' && raw !== undefined) descriptors[f.key] = Number(raw);
       else descriptors[f.key] = raw as string;
     }
+
+    if (offerFrontage) {
+      const upload = frontageUploadRef.current;
+      if (upload) {
+        // The photo is on its way: give it a bounded moment to land.
+        waitingRef.current = true;
+        setWaiting(true);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const outcome = await Promise.race([
+          upload.then((id) => ({ id, timedOut: false })),
+          new Promise<{ id: null; timedOut: true }>((resolve) => {
+            timer = setTimeout(() => resolve({ id: null, timedOut: true }), FRONTAGE_SUBMIT_WAIT_MS);
+          }),
+        ]);
+        if (timer !== undefined) clearTimeout(timer);
+        if (!mountedRef.current) return;
+        waitingRef.current = false;
+        setWaiting(false);
+        if (outcome.timedOut) {
+          // Too slow to wait for. Whatever it does now is ignored.
+          frontageGenRef.current++;
+          frontageUploadRef.current = null;
+          frontageIdRef.current = null;
+          setFrontageStatus('failed');
+        } else if (!outcome.id && !frontageAskedRef.current) {
+          // It failed while they waited: say so once, on the row, and let the
+          // next press through.
+          askForFrontage();
+          return;
+        }
+      } else if (!frontageIdRef.current && !frontageAskedRef.current) {
+        // Asked for once. The next press continues without it.
+        askForFrontage();
+        return;
+      }
+    }
+
     samplerRef.current?.cancel();
     samplerRef.current = null;
+    // The best reading so far, so continuing mid-sample still sends it.
+    const held = fixRef.current;
+    const frontageDocumentId = offerFrontage ? frontageIdRef.current : null;
     // Left with the runner first: it unmounts this surface to show progress.
-    onDraft?.({ values, fix, state });
-    // `fix` is the best reading so far, so continuing mid-sample still sends it.
-    onSubmit(buildLocationInputs({ fix: withFix ? fix : null, descriptors, requestedRung: action.locationRung }));
+    onDraft?.({ values, fix: held, state: stateRef.current, frontageDocumentId, frontageAsked: frontageAskedRef.current });
+    onSubmit(buildLocationInputs({ fix: withFix ? held : null, descriptors, requestedRung: action.locationRung, frontageDocumentId }));
   };
 
   return (
@@ -667,14 +794,21 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, d
       accuracyM={fix?.accuracyM}
       hasFix={fix !== null}
       color={color}
-      busy={busy}
+      busy={busy || waiting}
       headingRef={headingRef}
       statusRef={statusRef}
       formRef={formRef}
       onShare={() => acquire(true)}
       onRetry={() => acquire(true)}
-      onContinue={() => submit(true)}
-      onSkip={() => submit(false)}
+      onContinue={() => void submit(true)}
+      onSkip={() => void submit(false)}
+      frontage={offerFrontage ? {
+        status: frontageStatus,
+        asked: frontageAsked,
+        buttonRef: frontageButtonRef,
+        onOpen: () => { pickerOpenedAtRef.current = Date.now(); },
+        onPick: pickFrontage,
+      } : undefined}
     >
       {normalised.map((f) => (
         <FieldRow
@@ -683,7 +817,7 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, d
           value={values[f.key] ?? (f.type === 'checkbox' ? false : '')}
           error={serverErrors[f.key] ?? clientErrors[f.key]}
           color={color}
-          busy={busy}
+          busy={busy || waiting}
           onChange={(v) => {
             setValues((p) => ({ ...p, [f.key]: v }));
             setClientErrors((p) => p[f.key] ? { ...p, [f.key]: '' } : p);
@@ -700,7 +834,7 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, d
  * every string from `copy.location` (white-label), never from literals.
  * `children` are the descriptor fields, when the step asks for any.
  */
-export function LocationView({ state, accuracyM, hasFix, color, busy, headingRef, statusRef, formRef, onShare, onRetry, onContinue, onSkip, children }: {
+export function LocationView({ state, accuracyM, hasFix, color, busy, headingRef, statusRef, formRef, onShare, onRetry, onContinue, onSkip, frontage, children }: {
   state: LocationState;
   accuracyM?: number;
   hasFix: boolean;
@@ -714,12 +848,25 @@ export function LocationView({ state, accuracyM, hasFix, color, busy, headingRef
   onContinue: () => void;
   /** Continue without a location even when a fix is held. Defaults to onContinue. */
   onSkip?: () => void;
+  /** The frontage photo row. Omitted when the step does not ask for a photo. */
+  frontage?: {
+    status: FrontageStatus;
+    /** Continue has asked for the photo: the hint stands out. */
+    asked?: boolean;
+    buttonRef?: React.Ref<HTMLButtonElement>;
+    /** The picker is about to open. */
+    onOpen?: () => void;
+    /** A file was chosen. `captureSupported`: the input implements `capture`. */
+    onPick: (file: File, captureSupported: boolean) => void;
+  };
   children?: React.ReactNode;
 }) {
   const t = useTheme();
   const copy = useCopy();
   const titleId = useId();
   const subtitleId = useId();
+  const frontageHintId = useId();
+  const fileRef = useRef<HTMLInputElement>(null);
   const status = statusFor(state, accuracyM, copy?.location);
   const toneColor = status.tone === 'ok' ? t.success : status.tone === 'warn' ? t.warning : t.muted;
   const skipLabel = txt(copy?.location?.skip, 'Continue without location');
@@ -792,6 +939,57 @@ export function LocationView({ state, accuracyM, hasFix, color, busy, headingRef
       )}
 
       {children}
+
+      {frontage && (() => {
+        // Held while a photo uploads (one at a time) and while submitting.
+        const held = busy || frontage.status === 'uploading';
+        const line = frontage.status === 'uploading' ? { text: txt(copy?.location?.frontageUploading, 'Adding your photo…'), tone: t.muted }
+          : frontage.status === 'done' ? { text: txt(copy?.location?.frontageDone, 'Photo added.'), tone: t.success }
+          : frontage.status === 'failed' ? { text: txt(copy?.location?.frontageFailed, 'That photo did not upload. You can try again, or continue without it.'), tone: t.warning }
+          : null;
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              hidden
+              tabIndex={-1}
+              aria-hidden="true"
+              disabled={held}
+              onChange={(e) => {
+                const input = e.currentTarget;
+                const file = input.files?.[0];
+                const captureSupported = 'capture' in input;
+                // Cleared so choosing the same file again still fires.
+                input.value = '';
+                if (file) frontage.onPick(file, captureSupported);
+              }}
+            />
+            <button
+              ref={frontage.buttonRef}
+              type="button"
+              disabled={held}
+              aria-describedby={frontageHintId}
+              onClick={() => { frontage.onOpen?.(); fileRef.current?.click(); }}
+              style={{
+                background: t.card, color: t.fg, border: `1px solid ${t.border}`, borderRadius: t.buttonRadius, padding: '12px 16px',
+                fontSize: 15, fontWeight: 600, fontFamily: t.fontBody, cursor: held ? 'default' : 'pointer', opacity: held ? 0.5 : 1, width: '100%',
+              }}
+            >
+              {txt(copy?.location?.frontageLabel, 'Add a photo of the building')}
+            </button>
+            <span id={frontageHintId} style={{ color: frontage.asked && frontage.status !== 'done' ? t.warning : t.muted, fontWeight: frontage.asked && frontage.status !== 'done' ? 600 : 400, fontFamily: t.fontBody, fontSize: 12 }}>
+              {txt(copy?.location?.frontageHint, 'A photo of the building is needed for this step. If you cannot take one, you can still continue.')}
+            </span>
+            {/* Its own live region: the photo never speaks through the location's. */}
+            <div role="status" aria-live="polite" style={{ color: line?.tone ?? t.muted, fontFamily: t.fontBody, fontSize: 13, minHeight: line ? undefined : 0 }}>
+              {line?.text ?? ''}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Never disabled by the location state: only an in-flight submit holds
           these, so nobody is stuck on a permission or a slow fix. */}
