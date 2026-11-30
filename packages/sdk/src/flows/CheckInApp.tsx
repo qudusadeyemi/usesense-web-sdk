@@ -15,7 +15,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { PrimerFrame } from '../components/FacePrimer';
 import { VerificationCaptureEngine } from '../components/VerificationCaptureEngine';
-import type { CaptureSessionData } from '../types';
+import type { CaptureSessionData, Environment } from '../types';
 import { createAddressTokenClient, newWebBinding, parsePromptLink, scrubCodeFromLocation, type AddressToken, type AddressTokenClient } from './address-token';
 import { CheckInSurface } from './CheckInSurface';
 import { buildCheckInBody, checkInOutcomeCopy, type CheckInBurst } from './check-in';
@@ -120,6 +120,10 @@ export function CheckInApp({ options, onResult, onError, client }: {
         kind: 'face', burst,
         session: {
           session_id: s.session_id, session_token: s.session_token, nonce: s.nonce,
+          // Out of a run no run view names the environment: the init-session
+          // does (contract). Without it a sandbox window's selfie would upload
+          // to production and never resolve.
+          environment: sessionEnvironment(s.environment),
           policy: s.policy as CaptureSessionData['policy'],
           upload: s.upload as CaptureSessionData['upload'],
           geometric_coherence: (s.geometric_coherence as CaptureSessionData['geometric_coherence']) ?? null,
@@ -157,6 +161,7 @@ export function CheckInApp({ options, onResult, onError, client }: {
     return (
       <VerificationCaptureEngine
         sessionData={phase.session}
+        environment={phase.session.environment}
         apiBaseUrl={options.apiBaseUrl ? apiV1Base(options.apiBaseUrl) : undefined}
         appearance={options.appearance}
         copy={options.copy}
@@ -224,6 +229,11 @@ export function CheckInApp({ options, onResult, onError, client }: {
       </CopyCtx.Provider>
     </ThemeCtx.Provider>
   );
+}
+
+/** The environment the init-session named, when it named a known one. */
+export function sessionEnvironment(v: unknown): Environment | undefined {
+  return v === 'sandbox' || v === 'production' ? v : undefined;
 }
 
 /** An end screen whose heading takes focus, so the outcome is read out. */

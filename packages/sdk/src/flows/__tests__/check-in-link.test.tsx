@@ -11,10 +11,13 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkInBase, createAddressTokenClient, parsePromptLink, scrubCodeFromLocation, withoutCode } from '../address-token';
 
+// The engine is mocked; it records the environment it was given.
+const engineEnv: (string | undefined)[] = [];
 vi.mock('../../components/VerificationCaptureEngine', () => ({
-  VerificationCaptureEngine: (p: { sessionData: { session_id: string }; onComplete: (r: unknown) => void }) => (
-    <button type="button" onClick={() => p.onComplete({})}>engine {p.sessionData.session_id}</button>
-  ),
+  VerificationCaptureEngine: (p: { sessionData: { session_id: string; environment?: string }; environment?: string; onComplete: (r: unknown) => void }) => {
+    engineEnv.push(p.environment ?? p.sessionData.environment);
+    return <button type="button" onClick={() => p.onComplete({})}>engine {p.sessionData.session_id}</button>;
+  },
 }));
 const { CheckInApp } = await import('../CheckInApp');
 const { flows } = await import('../index');
@@ -193,6 +196,19 @@ describe('the check-in opened from a link', () => {
     await flush();
     expect(calls).toEqual([]);
     expect(host.textContent).toMatch(/expired or was already used/);
+  });
+
+  it('runs the selfie in the environment the init-session names (a sandbox link stays in sandbox)', async () => {
+    engineEnv.length = 0;
+    fakeServer({ '/check-ins/init-session': new Response(JSON.stringify({ session_id: 'sess_1', session_token: 'st', nonce: 'n', policy: {}, upload: {}, geometric_coherence: null, environment: 'sandbox' }), { status: 200 }) });
+    await act(async () => { root.render(<CheckInApp options={{ apiBaseUrl: 'https://api.example' }} onResult={() => {}} onError={() => {}} />); });
+    await flush();
+    await click('Start check-in');
+    await flush();
+    await click('Continue to selfie');
+    await flush();
+    expect(engineEnv.length).toBeGreaterThan(0);
+    expect(new Set(engineEnv)).toEqual(new Set(['sandbox']));
   });
 
   it('is reachable as flows.checkIn', () => {

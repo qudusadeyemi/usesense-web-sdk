@@ -28,6 +28,12 @@ export interface InitSessionResponse {
   geometric_coherence: unknown;
   /** EVIDENCE-v1 block (optional; older servers never send it). */
   evidence?: unknown;
+  /**
+   * The session's environment. Sent by the out-of-run check-in init-session
+   * (contract, "Out of a run"), where no run view says it; the in-run route
+   * does not send it.
+   */
+  environment?: 'sandbox' | 'production';
 }
 
 export interface UploadDocumentResponse {
