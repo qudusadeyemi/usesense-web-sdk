@@ -19,9 +19,10 @@ import type { CaptureSessionData, Environment } from '../types';
 import { createAddressTokenClient, newWebBinding, takePromptLink, type AddressToken, type AddressTokenClient, type PromptLink } from './address-token';
 import { CheckInSurface } from './CheckInSurface';
 import { buildCheckInBody, checkInOutcomeCopy, type CheckInBurst } from './check-in';
+import type { InitSessionResponse } from './client';
 import { mergeCopy, txt, type FlowCopy } from './copy';
 import { injectBrandFonts, useFlowTheme, type FlowAppearance } from './theme';
-import { FlowError } from './types';
+import { FlowError, type SubjectAddress } from './types';
 import { isStepRefusal, stepRefusedText } from './run-state';
 import { CopyCtx, PrimaryButton, ResultFocus, Spinner, ThemeCtx, primerTokens } from './ui';
 import { apiV1Base } from '../utils/api-base';
@@ -74,6 +75,9 @@ interface CheckInAnswerShown {
   messageKey: string;
 }
 
+/** A held face session is used only while younger than this (the server allows 30 minutes). */
+const HELD_SESSION_MAX_MS = 20 * 60_000;
+
 type Phase =
   | { kind: 'opening' }
   | { kind: 'check_in'; notice?: string }
@@ -102,6 +106,9 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
   // The exchange's binding for this page, in memory beside the token.
   const bindingRef = useRef<string>(newWebBinding());
   const [phase, setPhase] = useState<Phase>({ kind: 'opening' });
+  // The face session the opening started, and whose address it said this is.
+  const heldSessionRef = useRef<{ s: InitSessionResponse; at: number } | null>(null);
+  const [whose, setWhose] = useState<{ address: SubjectAddress | null; operator: string | null }>({ address: null, operator: null });
   // Read during the first render, before anything is painted, and the code
   // taken out of the address bar then (flows.checkIn does it before
   // mounting): never left showing while the page draws.
@@ -122,10 +129,16 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
           setPhase({ kind: 'failed', error: new FlowError('token_invalid', 'This link is not for a check-in', 'not_a_check_in') });
           return;
         }
-        setPhase({ kind: 'check_in' });
+        // The face session first (contract, out of a run, step 1): its answer
+        // says whose address this is, which the explanation shows before
+        // anything is asked. The session is kept for this check-in's selfie.
+        return clientRef.current.initCheckInSession(tokenRef.current).then((sess) => {
+          heldSessionRef.current = { s: sess, at: Date.now() };
+          setWhose({ address: sess.subject_address ?? null, operator: sess.operator_name ?? null });
+          setPhase({ kind: 'check_in' });
+        });
       },
-      (e) => setPhase({ kind: 'failed', error: e instanceof FlowError ? e : new FlowError('unknown', String(e)) }),
-    );
+    ).catch((e) => setPhase({ kind: 'failed', error: e instanceof FlowError ? e : new FlowError('unknown', String(e)) }));
   }, [link]);
 
   const startFace = async (burst: CheckInBurst) => {
@@ -133,7 +146,12 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
     if (!token) return;
     setPhase({ kind: 'submitting' });
     try {
-      const s = await clientRef.current.initCheckInSession(token);
+      // The session started on opening, used once and while still fresh (the
+      // server refuses one started over 30 minutes before the check-in);
+      // otherwise, and after a refused try, a new one.
+      const held = heldSessionRef.current;
+      heldSessionRef.current = null;
+      const s = held && Date.now() - held.at < HELD_SESSION_MAX_MS ? held.s : await clientRef.current.initCheckInSession(token);
       setPhase({
         kind: 'face', burst,
         session: {
@@ -215,6 +233,8 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
         busy={false}
         api={token?.windowId ? { recordConsent: (b) => clientRef.current.recordConsent(token, b) } : null}
         notice={phase.notice}
+        subjectAddress={whose.address}
+        operatorName={whose.operator}
         onStartFace={(burst) => void startFace(burst)}
       />
     );

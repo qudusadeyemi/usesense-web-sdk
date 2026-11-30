@@ -13,7 +13,7 @@
 import { SDK_CAPABILITIES } from '../capture/step-up-round';
 import type { DeviceBinding } from './device-signals';
 import { runnerCapabilities } from './capabilities';
-import { FlowError, type FlowRunView } from './types';
+import { FlowError, type FlowRunView, type SubjectAddress } from './types';
 import { resolveClientContext } from '../client-context';
 import { apiOrigin } from '../utils/api-base';
 
@@ -34,6 +34,13 @@ export interface InitSessionResponse {
    * does not send it.
    */
   environment?: 'sandbox' | 'production';
+  /**
+   * Out of a run only: whose address the check-in is for, in short form
+   * (contract, "Progress"), and the operator's display name. Either may be
+   * null.
+   */
+  subject_address?: SubjectAddress | null;
+  operator_name?: string | null;
 }
 
 export interface UploadDocumentResponse {

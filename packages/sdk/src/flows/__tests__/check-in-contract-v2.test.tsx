@@ -159,6 +159,31 @@ describe('the check-in from a link, revised', () => {
     expect(calls[0].body.code).toBe('xc_1');
   });
 
+  it('shows whose address it is from the init-session, before anything is asked, and uses that session for the selfie', async () => {
+    const calls = server({ '/check-ins/init-session': () => new Response(JSON.stringify({ session_id: 'sess_open', session_token: 'st', nonce: 'n', policy: {}, upload: {}, geometric_coherence: null, environment: 'production', subject_address: { area: 'Ikeja', region: 'Lagos' }, operator_name: 'XYZ Bank' }), { status: 200 }) });
+    await act(async () => { root.render(<CheckInApp options={{ apiBaseUrl: 'https://api.example', link: 'https://bank.example/c#w=win_1&code=xc_1' }} onResult={() => {}} onError={() => {}} />); });
+    await flush();
+    expect(host.textContent).toMatch(/Checking in for your address in Ikeja, Lagos, for XYZ Bank\./);
+    expect(calls.map((c) => c.url.replace('https://api.example', ''))).toEqual(['/v1/address/tokens/exchange', '/v1/address/windows/win_1/check-ins/init-session']);
+    await click('Start check-in');
+    await flush();
+    await click('Continue to selfie');
+    await flush();
+    await click('engine sess_open');
+    await flush();
+    // One session: the one started on opening.
+    expect(calls.filter((c) => c.url.endsWith('/init-session'))).toHaveLength(1);
+    expect(calls.find((c) => c.url.endsWith('/check-ins'))!.body.session_id).toBe('sess_open');
+  });
+
+  it('shows no whose-address line when the init-session says neither', async () => {
+    server({ '/check-ins/init-session': () => new Response(JSON.stringify({ session_id: 's', session_token: 'st', nonce: 'n', policy: {}, upload: {}, geometric_coherence: null, environment: 'production', subject_address: null, operator_name: null }), { status: 200 }) });
+    await act(async () => { root.render(<CheckInApp options={{ apiBaseUrl: 'https://api.example', link: 'https://bank.example/c#w=win_1&code=xc_1' }} onResult={() => {}} onError={() => {}} />); });
+    await flush();
+    expect(button('Start check-in')).toBeDefined();
+    expect(host.textContent).not.toMatch(/Checking in for your address/);
+  });
+
   it('never sends attestation, and ignores the nonce the init-session gives', async () => {
     const calls = server();
     await act(async () => { root.render(<CheckInApp options={{ apiBaseUrl: 'https://api.example', link: 'https://bank.example/c#w=win_1&code=xc_1' }} onResult={() => {}} onError={() => {}} />); });
@@ -208,10 +233,8 @@ describe('the check-in from a link, revised', () => {
     server({ '/check-ins/init-session': () => new Response(JSON.stringify({ error: 'too many', code: 'rate_limited' }), { status: 429 }) });
     await act(async () => { root.render(<CheckInApp options={{ apiBaseUrl: 'https://api.example', link: 'https://bank.example/c#w=win_1&code=xc_1' }} onResult={() => {}} onError={() => {}} />); });
     await flush();
-    await click('Start check-in');
-    await flush();
-    await click('Continue to selfie');
-    await flush();
+    // The session is started on opening, so the limit shows before anything is asked.
+    expect(button('Start check-in')).toBeUndefined();
     expect(host.textContent).toMatch(/No more check-ins can be started today/);
     expect(host.textContent).toMatch(/Try again tomorrow/);
   });

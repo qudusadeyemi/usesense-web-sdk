@@ -77,7 +77,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The in-run check-in explanation says whose address it is for when the
   step carries `subject_address` (`{area?, region}`) and `operator_name`:
   "Checking in for your address in Ikeja, Lagos, for XYZ Bank." A missing
-  part is left out. New exported type `SubjectAddress`; the `check_in`
+  part is left out. `flows.checkIn` shows the same line: it starts the
+  window's face session as the page opens (the init-session answer carries
+  both fields), and uses that session for the selfie while it is under 20
+  minutes old. `InitSessionResponse` gains the optional `subject_address`
+  and `operator_name`. New exported type `SubjectAddress`; the `check_in`
   member of `PendingAction` gains the optional `subject_address`,
   `operator_name`, `checkInConfig.attestation_nonce` and
   `checkInConfig.attestation_nonce_expires_at`. A browser cannot attest: the

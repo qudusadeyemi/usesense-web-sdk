@@ -150,11 +150,12 @@ describe('the check-in opened from a link', () => {
     await flush();
     expect(calls.map((c) => c.url)).toEqual([
       'https://api.example/v1/address/tokens/exchange',
-      'https://api.example/v1/address/windows/win_1/consents',
+      // The face session is started on opening: its answer says whose address it is.
       'https://api.example/v1/address/windows/win_1/check-ins/init-session',
+      'https://api.example/v1/address/windows/win_1/consents',
       'https://api.example/v1/address/windows/win_1/check-ins',
     ]);
-    expect(calls[1].body).toMatchObject({ purpose: 'address.check_in', action: 'granted', screen_id: 'web/check-in/explain' });
+    expect(calls[2].body).toMatchObject({ purpose: 'address.check_in', action: 'granted', screen_id: 'web/check-in/explain' });
     expect(calls[0].body.code).toBe('xc_secret');
     expect(String(calls[0].body.binding)).toMatch(/^[A-Za-z0-9_-]{8,128}$/);
     expect(Object.keys(calls[3].body).sort()).toEqual(['burst', 'session_id']);
