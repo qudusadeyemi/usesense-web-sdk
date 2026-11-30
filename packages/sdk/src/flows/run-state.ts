@@ -82,12 +82,15 @@ export function unsupportedStepCopy(copy: FlowCopy | undefined): { title: string
 
 /** Server codes that refuse one check-in or door submit without ending the run. */
 const STEP_REFUSAL_CODES: ReadonlySet<string> = new Set([
-  'bad_burst', 'session_required', 'conflict', 'window_not_ready', 'window_ended', 'check_in_not_pending', 'door_not_pending',
+  'bad_burst', 'session_required', 'session_invalid', 'session_used', 'consent_required',
+  'conflict', 'window_not_ready', 'window_ended', 'check_in_not_pending', 'door_not_pending',
 ]);
 
 /**
  * True when the server refused a check-in or door submit in a way the person
- * can recover from: a malformed burst, a missing face session, a 422
+ * can recover from: a malformed burst, a missing, stale or used face session
+ * (`session_invalid`, `session_used`), no consent on record (403
+ * `consent_required`: the step's own screen records it again), a 422
  * `invalid_input` with no field to point at, a 409 (the window is busy, or the
  * run moved on) or a 410 (the window ended). The runner re-reads the run and
  * says so on the step, instead of ending the whole run.

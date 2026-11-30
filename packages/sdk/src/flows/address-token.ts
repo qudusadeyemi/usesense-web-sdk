@@ -3,16 +3,19 @@
  * API-20, 17), outside any Flow run.
  *
  * The operator relays the prompt (`address.capture_prompt_due`) and its deep
- * link, `usesense-address://prompt?n=&a=&w=&c=&code=` (modules/address/
- * notifications/relay.ts in usesense-watchtower). A web page opened from it
- * carries the same parameters. The link holds a one-time exchange code, never
- * a token. This file:
+ * link, `<deep_link_scheme>://prompt?n=&a=&w=&c=&code=`, on the scheme the
+ * organisation set for its app (contract, "Reminder links": there is no
+ * shared scheme any more). A web page opened from it carries the same
+ * parameters, best in the fragment; the scheme does not matter here. The
+ * link holds a one-time exchange code, never a token. This file:
  *
  *   1. reads the code (and the window or claim) from the link, and removes
  *      the code from the address bar and the session history at once, so it
  *      is not left in history, a bookmark or a shared screenshot;
  *   2. swaps it at `POST /v1/address/tokens/exchange` (`{code, binding}`,
- *      the binding a random id for this page) for a token;
+ *      the binding a random id for this page) for a token. Web never sends
+ *      `scheme`: only a native app, which knows the scheme a link arrived on,
+ *      does;
  *   3. uses that token as a Bearer for the window's check-in routes
  *      (haa-phase1-contract.md, "Out of a run").
  *

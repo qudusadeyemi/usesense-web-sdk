@@ -22,6 +22,7 @@ import { buildCheckInBody, checkInOutcomeCopy, type CheckInBurst } from './check
 import { mergeCopy, txt, type FlowCopy } from './copy';
 import { injectBrandFonts, useFlowTheme, type FlowAppearance } from './theme';
 import { FlowError } from './types';
+import { isStepRefusal, stepRefusedText } from './run-state';
 import { CopyCtx, PrimaryButton, ResultFocus, Spinner, ThemeCtx, primerTokens } from './ui';
 import { apiV1Base } from '../utils/api-base';
 
@@ -75,7 +76,7 @@ interface CheckInAnswerShown {
 
 type Phase =
   | { kind: 'opening' }
-  | { kind: 'check_in' }
+  | { kind: 'check_in'; notice?: string }
   | { kind: 'face'; session: CaptureSessionData; burst: CheckInBurst }
   | { kind: 'submitting' }
   | { kind: 'done'; result: CheckInAnswerShown }
@@ -163,6 +164,11 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
       const err = e instanceof FlowError ? e : new FlowError('unknown', String(e));
       if (err.serverCode === 'window_ended') {
         setPhase({ kind: 'done', result: { result: 'window_ended', messageKey: 'check_in.window_ended' } });
+      } else if (isStepRefusal(err)) {
+        // Nothing was recorded and the check-in may be taken again (contract,
+        // refusals): back to the explanation, which records the consent again
+        // and starts a new face session.
+        setPhase({ kind: 'check_in', notice: stepRefusedText(err, copy) });
       } else {
         setPhase({ kind: 'failed', error: err });
       }
@@ -208,6 +214,7 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
         color={theme.primary}
         busy={false}
         api={token?.windowId ? { recordConsent: (b) => clientRef.current.recordConsent(token, b) } : null}
+        notice={phase.notice}
         onStartFace={(burst) => void startFace(burst)}
       />
     );
@@ -220,12 +227,17 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
     );
   } else {
     const notCheckIn = phase.error.serverCode === 'not_a_check_in';
-    const invalid = !notCheckIn && (phase.error.code === 'token_invalid' || phase.error.code === 'token_expired');
+    // 429 rate_limited: the window's check-in sessions for today are used up.
+    const limited = phase.error.serverCode === 'rate_limited';
+    const invalid = !notCheckIn && !limited && (phase.error.code === 'token_invalid' || phase.error.code === 'token_expired');
     body = (
       <ResultFocus
         title={notCheckIn ? txt(c?.notACheckIn, 'This link is not for a check-in')
+          : limited ? txt(c?.rateLimited, 'No more check-ins can be started today')
           : invalid ? txt(c?.linkInvalid, 'This link has expired or was already used') : txt(copy?.errors?.generic, 'Something went wrong')}
-        subtitle={notCheckIn ? 'Open it in the app it came from.' : invalid ? 'Open the latest message you were sent, or ask for a new link.' : phase.error.message}
+        subtitle={notCheckIn ? 'Open it in the app it came from.'
+          : limited ? 'Try again tomorrow.'
+          : invalid ? 'Open the latest message you were sent, or ask for a new link.' : phase.error.message}
       >
         <PrimaryButton color={theme.primary} onClick={() => onError(phase.error)}>{txt(copy?.buttons?.done, 'Done')}</PrimaryButton>
       </ResultFocus>

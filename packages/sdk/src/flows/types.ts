@@ -209,8 +209,24 @@ export type PendingAction =
       toolId?: string;
       /** The residency window the check-in counts for. */
       window_id?: string;
-      /** The slot it must fall in, and whether it is unannounced (RE-24). */
-      checkInConfig?: { slot?: { opens_at: string; closes_at: string }; unannounced?: boolean; expires_at?: string };
+      /**
+       * The slot it must fall in, and whether it is unannounced (RE-24).
+       * `attestation_nonce` is for native SDKs; a browser cannot attest, so
+       * the web accepts it and ignores it (and the server does not send it to
+       * web clients).
+       */
+      checkInConfig?: {
+        slot?: { opens_at: string; closes_at: string }; unannounced?: boolean; expires_at?: string;
+        attestation_nonce?: string; attestation_nonce_expires_at?: string;
+      };
+      /**
+       * Whose address this check-in is for, in short form: the area typed and
+       * the deepest region picked, never the street or a point. Shown on the
+       * explanation. Either part may be missing.
+       */
+      subject_address?: SubjectAddress | null;
+      /** The operator's display name, shown on the explanation. */
+      operator_name?: string | null;
     }
   /**
    * Photos of the front door or shop front, taken with the in-page camera.
@@ -336,6 +352,12 @@ export type FlowErrorCode =
 
 /** One per-field error returned by the server on a 422 invalid_input response. */
 export interface FormFieldError { field_key: string; message: string }
+
+/** The short form of a subject's claimed address (contract, "Progress"). */
+export interface SubjectAddress {
+  area?: string | null;
+  region: string;
+}
 
 export class FlowError extends Error {
   readonly code: FlowErrorCode;

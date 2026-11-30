@@ -534,6 +534,8 @@ function Surface(props: SurfaceProps) {
       busy={props.busy}
       api={props.addressApi}
       notice={props.notice}
+      subjectAddress={action.subject_address}
+      operatorName={action.operator_name}
       onStartFace={(burst) => props.onStartFace(action.toolId, burst)}
     />;
   }

@@ -52,6 +52,7 @@ export type {
   IdTypeOption,
   PendingAction,
   RunFlowOptions,
+  SubjectAddress,
 } from './types';
 export type {
   FlowTheme, ThemePreference,

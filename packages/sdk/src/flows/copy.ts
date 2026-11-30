@@ -87,6 +87,10 @@ export interface FlowCopy {
     locating?: string; located?: string; noLocation?: string; continueToSelfie?: string;
     recorded?: string; recordedBody?: string; notAtPlace?: string; faceFailed?: string; outOfSlot?: string;
     alreadyCounted?: string; windowEnded?: string; linkInvalid?: string; notACheckIn?: string; opening?: string;
+    /** Whose address: `{place}` is "area, region", `{operator}` the operator's name. */
+    forPlaceAndOperator?: string; forPlace?: string; forOperator?: string;
+    /** Out of a run: the day's check-in sessions are used up (429). */
+    rateLimited?: string;
   };
 
   /**

@@ -18,7 +18,8 @@
  */
 
 import { useEffect, useId, useRef, useState } from 'react';
-import { CHECK_IN_CONSENT_SCREEN, CHECK_IN_TEXT_VERSION, newBurstId, reviewNotice, sampleCheckInBurst, type CheckInBurst } from './check-in';
+import { CHECK_IN_CONSENT_SCREEN, CHECK_IN_TEXT_VERSION, newBurstId, reviewNotice, sampleCheckInBurst, whoseAddressLine, type CheckInBurst } from './check-in';
+import type { SubjectAddress } from './types';
 import { canRetryLocation, initialLocationState, queryLocationPermission, readLocationEnv, statusFor, type LocationEnv, type LocationState } from './location';
 import type { AddressRunClient } from './address-client';
 import { grantConsent, WhatsCollected } from './consent';
@@ -27,8 +28,12 @@ import { PrimaryButton, SecondaryButton, useCopy, useTheme } from './ui';
 
 type Phase = 'explain' | LocationState;
 
-export function CheckInSurface({ color, busy, api, env, notice, onStartFace }: {
+export function CheckInSurface({ color, busy, api, env, notice, subjectAddress, operatorName, onStartFace }: {
   color: string; busy: boolean;
+  /** Whose address this is (the action's `subject_address`), when the server says. */
+  subjectAddress?: SubjectAddress | null;
+  /** The operator's display name (the action's `operator_name`), when the server says. */
+  operatorName?: string | null;
   /** Why the server refused the last try on this step, shown until the next. */
   notice?: string;
   /** Consent routes, when the caller has them; "what's collected" only where a route reads it. */
@@ -50,6 +55,7 @@ export function CheckInSurface({ color, busy, api, env, notice, onStartFace }: {
   const statusRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const noticeId = useId();
+  const whose = whoseAddressLine(subjectAddress, operatorName, c);
   // False once the screen has gone: nothing resolving later may prompt.
   const mountedRef = useRef(true);
   // The grant is recorded once per screen, however often Start is pressed.
@@ -124,6 +130,7 @@ export function CheckInSurface({ color, busy, api, env, notice, onStartFace }: {
         <p style={{ color: t.muted, margin: '6px 0 0', fontFamily: t.fontBody, fontSize: 15 }}>
           {txt(c?.subtitle, 'We read your location once, then take a selfie. It takes about 10 seconds.')}
         </p>
+        {whose && <p style={{ color: t.fg, margin: '6px 0 0', fontFamily: t.fontBody, fontSize: 15 }}>{whose}</p>}
       </div>
       {notice && <p role="alert" style={{ margin: 0, color: t.warning, fontFamily: t.fontBody, fontSize: 14 }}>{notice}</p>}
       <p id={noticeId} role="note" style={{ margin: 0, padding: '10px 12px', border: `1px solid ${t.border}`, borderRadius: t.radius, background: t.card, color: t.fg, fontFamily: t.fontBody, fontSize: 14 }}>

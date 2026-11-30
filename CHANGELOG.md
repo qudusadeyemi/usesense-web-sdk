@@ -74,6 +74,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when `link` is the page's own address; put the parameters in the
   fragment (`#code=`), which never reaches server logs. The selfie runs in
   the environment the window's init-session names.
+- The in-run check-in explanation says whose address it is for when the
+  step carries `subject_address` (`{area?, region}`) and `operator_name`:
+  "Checking in for your address in Ikeja, Lagos, for XYZ Bank." A missing
+  part is left out. New exported type `SubjectAddress`; the `check_in`
+  member of `PendingAction` gains the optional `subject_address`,
+  `operator_name`, `checkInConfig.attestation_nonce` and
+  `checkInConfig.attestation_nonce_expires_at`. A browser cannot attest: the
+  web ignores the nonce and never sends `attestation`, so a web check-in is
+  tier `none` and is reviewed, as the screens already say.
+- Prompt links are on each organisation's own scheme
+  (`<deep_link_scheme>://prompt?...`); the shared `usesense-address`
+  scheme is gone. `flows.checkIn` reads the parameters whatever the scheme
+  and exchanges with `{code, binding}`, never `scheme` (native only).
+- A check-in refused with 403 `consent_required`, 422 `session_invalid` or
+  409 `session_used` records nothing: in a run and from a link the person
+  is taken back to the start of the check-in, which records the consent
+  again and starts a new face session. From a link, 429 `rate_limited`
+  (six sessions per window per day) says to try again tomorrow.
+  `FlowCopy.checkIn` gains `forPlaceAndOperator`, `forPlace`, `forOperator`
+  and `rateLimited`.
 - A check-in or door submit the server refuses (422 with no field errors,
   `bad_burst`, `session_required`, any 409 or 410) stays on its step with a
   message, after a re-read of the run, instead of ending the run; the door

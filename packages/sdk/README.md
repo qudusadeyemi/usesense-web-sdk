@@ -121,7 +121,7 @@ Each one explains itself, and records the person's consent for its purpose, befo
 
 Without `camera`, the face capture cannot run, and the runner does not declare `check_in_v1` or `door_photo_v1`, so the server sends their fallback. Without `geolocation`, location steps continue without coordinates. Serve both pages over https.
 
-**7. A check-in from a prompt link.** When a check-in is due, the server sends your backend the `address.capture_prompt_due` webhook with a deep link (`usesense-address://prompt?n=...&a=check_in&w=...&code=...`). To let the person check in from a browser, send them to a page of yours with the same parameters in the fragment, after `#`, not in the query:
+**7. A check-in from a prompt link.** When a check-in is due, the server sends your backend the `address.capture_prompt_due` webhook with a deep link on your app's own scheme (`<your-scheme>://prompt?n=...&a=check_in&w=...&code=...`, the scheme your organisation set as `deep_link_scheme`; with no scheme set, prompts carry no link and no code). To let the person check in from a browser, send them to a page of yours with the same parameters in the fragment, after `#`, not in the query:
 
 ```
 https://your-site.example/check-in#n=...&a=check_in&w=...&code=...
@@ -139,7 +139,11 @@ const { received, messageKey } = await flows.checkIn({ displayName: 'Your bank' 
 
 It resolves with `received` and `messageKey` only, never with whether the check-in counted: a check-in made in a browser is reviewed by a person before it counts, so read the outcome on your backend (the window's webhooks and routes), not from the page.
 
-It reads the one-time `code` from the page's address and removes it from the address bar and the history at once, before anything is drawn, swaps it for a short-lived token that it keeps in memory only (never in the URL or browser storage, so a reload needs a fresh link), and runs the check-in. It rejects with `token_invalid` when the code was used, revoked or has expired. Pass `link` to give it the link yourself instead of the page's address; when that is the page's own address (`location.href`), the code is removed from the address bar just the same.
+It reads the one-time `code` from the page's address and removes it from the address bar and the history at once, before anything is drawn, swaps it for a short-lived token that it keeps in memory only (never in the URL or browser storage, so a reload needs a fresh link), and runs the check-in. It rejects with `token_invalid` when the code was used, revoked or has expired. The exchange is sent as `{code, binding}` only, without `scheme`, as the contract has it for the web.
+
+A browser cannot attest: a web check-in is never sent with an `attestation`, the server sets its tier to `none`, and a person reviews it. The web ignores any `attestation_nonce` it is given. If the server refuses one try (no consent on record, a face session that is stale or already used), nothing is recorded and the person is taken back to the start of the check-in to do it again. At most six check-ins can be started per window per day; after that the page says to try again tomorrow.
+
+In a run, the check-in explanation says whose address it is for when the step carries `subject_address` and `operator_name` ("Checking in for your address in Ikeja, Lagos, for Your bank."), leaving out a part that is missing. Pass `link` to give it the link yourself instead of the page's address; when that is the page's own address (`location.href`), the code is removed from the address bar just the same.
 
 ## Keep your API key off the device
 

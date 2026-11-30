@@ -21,6 +21,7 @@
  */
 
 import { txt, type FlowCopy } from './copy';
+import type { SubjectAddress } from './types';
 import { isUsableAccuracy, isUsableFix, sampleBestFix, type PositionFix } from './location';
 
 /** One reading as the server reads it (`BurstReading`). */
@@ -217,4 +218,26 @@ export function checkInOutcomeCopy(result: CheckInResultName, messageKey: string
 /** The line that tells a browser user, at the start, that the check-in is reviewed (SDK-44). */
 export function reviewNotice(copy?: FlowCopy['checkIn']): string {
   return txt(copy?.reviewNotice, 'Check-ins made in a web browser are reviewed by a person before they count. If you have the app, checking in there avoids that wait.');
+}
+
+/** A server text for a screen: a trimmed non-empty string, else null. */
+function shortText(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const t = v.trim();
+  return t ? t.slice(0, 120) : null;
+}
+
+/**
+ * The line saying whose address a check-in is for (contract, "Progress"):
+ * "Checking in for your address in <area>, <region>, for <operator>." Built
+ * from the action's `subject_address` and `operator_name`; a part that is
+ * missing is left out, and with neither there is no line (null).
+ */
+export function whoseAddressLine(address: SubjectAddress | null | undefined, operator: string | null | undefined, copy?: FlowCopy['checkIn']): string | null {
+  const place = address ? [shortText(address.area), shortText(address.region)].filter(Boolean).join(', ') : '';
+  const op = shortText(operator);
+  if (place && op) return txt(copy?.forPlaceAndOperator, 'Checking in for your address in {place}, for {operator}.').replace('{place}', place).replace('{operator}', op);
+  if (place) return txt(copy?.forPlace, 'Checking in for your address in {place}.').replace('{place}', place);
+  if (op) return txt(copy?.forOperator, 'Checking in for your address, for {operator}.').replace('{operator}', op);
+  return null;
 }
