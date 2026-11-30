@@ -90,6 +90,9 @@ export function DoorSurface({ color, busy, api, onUpload, onSubmit, media, env, 
   const shutterRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const framingId = useId();
+  // False once the step has gone: nothing that resolves later may open the
+  // camera, prompt, or set state.
+  const mountedRef = useRef(true);
 
   const stopCamera = () => {
     streamRef.current?.getTracks().forEach((track) => track.stop());
@@ -100,8 +103,10 @@ export function DoorSurface({ color, busy, api, onUpload, onSubmit, media, env, 
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     headingRef.current?.focus();
     return () => {
+      mountedRef.current = false;
       stopCamera();
       cancelsRef.current.forEach((c) => c());
       dropLocalCopies();
@@ -123,17 +128,26 @@ export function DoorSurface({ color, busy, api, onUpload, onSubmit, media, env, 
     if (!mediaRef.current) { setErrorReason('unavailable'); setPhase('error'); return; }
     setPhase('opening');
     try {
-      streamRef.current = await mediaRef.current.getUserMedia(doorCameraConstraints());
+      const stream = await mediaRef.current.getUserMedia(doorCameraConstraints());
+      // The step left while the browser was asking: stop the stream it gave
+      // late, so the camera light goes off and nothing is shown.
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      streamRef.current = stream;
       setPhase('live');
       setStatus('');
       // The accuracy line: one reading window while the camera is open.
       const s = sampleCheckInBurst(envRef.current?.geolocation ?? null, { trigger: 'door', maxWaitMs: DOOR_BURST_MS });
       cancelsRef.current.push(s.cancel);
       void s.promise.then((r) => {
+        if (!mountedRef.current) return;
         const best = r.burst.readings.reduce<number | null>((m, x) => (x.accuracy_m === null ? m : m === null ? x.accuracy_m : Math.min(m, x.accuracy_m)), null);
         setAccuracy(best);
       });
     } catch (e) {
+      if (!mountedRef.current) return;
       setErrorReason(cameraErrorReason(e));
       setPhase('error');
     }
@@ -141,6 +155,8 @@ export function DoorSurface({ color, busy, api, onUpload, onSubmit, media, env, 
 
   const start = async () => {
     await grantConsent(api, 'address.door_capture', DOOR_TEXT_VERSION, DOOR_CONSENT_SCREEN);
+    // The consent write was in flight when the step left: no camera prompt.
+    if (!mountedRef.current) return;
     await openCamera();
   };
 
@@ -151,9 +167,11 @@ export function DoorSurface({ color, busy, api, onUpload, onSubmit, media, env, 
     try {
       blob = await (capture ?? captureDoorFrame)(video);
     } catch {
+      if (!mountedRef.current) return;
       setStatus(txt(d?.cameraFailed, 'The camera could not be opened. Try again, or continue without photos.'));
       return;
     }
+    if (!mountedRef.current) return;
     const key = ++keyRef.current;
     const capturedAt = new Date().toISOString();
     // DR-15: a burst from the shutter, closed within 10 seconds.
@@ -161,6 +179,7 @@ export function DoorSurface({ color, busy, api, onUpload, onSubmit, media, env, 
     cancelsRef.current.push(sampler.cancel);
     const burst = sampler.promise.then((r) => r.burst, () => null);
     void burst.then((b) => {
+      if (!mountedRef.current) return;
       const acc = b?.readings.reduce<number | null>((m, x) => (x.accuracy_m === null ? m : m === null ? x.accuracy_m : Math.min(m, x.accuracy_m)), null);
       if (acc != null) setAccuracy(acc);
     });
@@ -174,6 +193,8 @@ export function DoorSurface({ color, busy, api, onUpload, onSubmit, media, env, 
     } catch {
       documentId = null;
     }
+    // Gone while uploading: the unmount already dropped the local copies.
+    if (!mountedRef.current) { try { URL.revokeObjectURL(url); } catch { /* already gone */ } return; }
     updateShots((prev) => prev.map((s) => (s.key === key ? { ...s, status: documentId ? 'done' : 'failed', documentId: documentId ?? undefined } : s)));
     const count = shotsRef.current.findIndex((s) => s.key === key) + 1;
     setStatus(documentId
@@ -195,6 +216,7 @@ export function DoorSurface({ color, busy, api, onUpload, onSubmit, media, env, 
     stopCamera();
     const photos: DoorPhoto[] = [];
     for (const s of done) photos.push({ documentId: s.documentId!, capturedAt: s.capturedAt, burst: (await s.burst) ?? null });
+    if (!mountedRef.current) return;
     dropLocalCopies();
     updateShots(() => []);
     onSubmit(buildDoorInputs(photos));

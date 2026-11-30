@@ -180,6 +180,31 @@ describe('door photo screen', () => {
     expect(s.onSubmit).toHaveBeenCalledWith({ capability: 'photo', photos: [], camera_error: 'denied' });
   });
 
+  it('never opens the camera when the step leaves while the consent is being recorded', async () => {
+    const s = setup();
+    let release: () => void = () => {};
+    s.api.recordConsent = vi.fn(() => new Promise<void>((r) => { release = r; }));
+    await mount(s);
+    await click('Open the camera');
+    act(() => root.unmount());
+    await act(async () => { release(); await new Promise((r) => setTimeout(r, 0)); });
+    expect(s.media!.getUserMedia).not.toHaveBeenCalled();
+    root = createRoot(host);
+  });
+
+  it('stops a stream the browser hands over after the step left', async () => {
+    const s = setup();
+    const track = { stop: vi.fn() };
+    let give: (m: MediaStream) => void = () => {};
+    s.media = { getUserMedia: vi.fn(() => new Promise<MediaStream>((r) => { give = r; })) };
+    await mount(s);
+    await click('Open the camera');
+    act(() => root.unmount());
+    await act(async () => { give({ getTracks: () => [track] } as unknown as MediaStream); await new Promise((r) => setTimeout(r, 0)); });
+    expect(track.stop).toHaveBeenCalled();
+    root = createRoot(host);
+  });
+
   it('stops the camera when the step goes away', async () => {
     const s = setup();
     await mount(s);
