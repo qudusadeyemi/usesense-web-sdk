@@ -183,7 +183,7 @@ describe('door photo screen', () => {
   it('never opens the camera when the step leaves while the consent is being recorded', async () => {
     const s = setup();
     let release: () => void = () => {};
-    s.api.recordConsent = vi.fn(() => new Promise<void>((r) => { release = r; }));
+    s.api.recordConsent = vi.fn(() => new Promise<void>((r) => { release = r; })) as unknown as typeof s.api.recordConsent;
     await mount(s);
     await click('Open the camera');
     act(() => root.unmount());
