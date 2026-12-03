@@ -245,7 +245,7 @@ export type PendingAction =
   /**
    * The agent visit screens (Human at Address 12.2, AV-21): when the person
    * is usually at the address, what to expect, then the booking. Sent only to
-   * a client that declared `visit_v1`; any other client gets the form
+   * a client that declared `agent_visit_v1`; any other client gets the form
    * fallback. Answered through `/advance` with `visit_days`, `visit_band`,
    * optional `visit_phone`, `visit_directions` and `visit_choice`, after the
    * `address.agent_visit` consent is recorded on the run's consent route.

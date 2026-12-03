@@ -95,17 +95,18 @@ describe('the runner', () => {
       calls.push({ url, method: init.method ?? 'GET', body: init.body ? JSON.parse(init.body as string) : undefined });
       if (url.includes('/address/consents')) return new Response(null, { status: 204 });
       if (url.includes('/address/disputes')) return routes.dispute ?? new Response('{}', { status: 201 });
+      if (url.includes('/address/visits/')) return new Response(JSON.stringify({ visit_id: 'v_1', status: 'cancelled' }), { status: 200 });
       if (url.includes('/advance')) return new Response(JSON.stringify(routes.advance!.shift()), { status: 200 });
       return new Response(JSON.stringify(routes.get.length > 1 ? routes.get.shift() : routes.get[0]), { status: 200 });
     }));
   }
 
   it('books a visit (consent first) and then shows the booked screen in place of the waiting screen', async () => {
-    const booked = view({ pendingAction: WAITING }, [{ stepId: 'visit', toolId: 'residency_agent_visit', verdict: 'pending', signals: { visit: { status: 'requested' } } }]);
-    serve({ get: [view({ pendingAction: VISIT })], advance: [booked, booked] });
+    const booked = view({ pendingAction: WAITING }, [{ stepId: 'visit', toolId: 'residency_agent_visit', verdict: 'pending', signals: { address: { visit: { id: 'v_1', status: 'requested' } } } }]);
+    serve({ get: [view({ pendingAction: VISIT })], advance: [booked, booked, booked] });
     await act(async () => { root.render(<FlowRunner options={{ flowRunId: 'fr_1', sdkToken: 'tok', apiBaseUrl: 'https://api.example' }} onResult={() => {}} onError={(e) => { throw e; }} />); });
     await flush();
-    expect(calls[0].url).toContain('visit_v1');
+    expect(calls[0].url).toContain('agent_visit_v1');
     await check('Monday');
     await check('Afternoon');
     await click('Continue');
@@ -119,6 +120,11 @@ describe('the runner', () => {
     await click('Check again');
     await flush();
     expect(calls.filter((c) => c.url.endsWith('/advance')).length).toBe(2);
+    // Change or cancel on the run's own route.
+    await click('Cancel the visit');
+    await click('Yes, cancel the visit');
+    await flush();
+    expect(calls.some((c) => c.url === 'https://api.example/v1/sdk/flow-runs/fr_1/address/visits/v_1/cancel' && c.method === 'POST')).toBe(true);
   });
 
   it('keeps the plain waiting screen for any other wait', async () => {

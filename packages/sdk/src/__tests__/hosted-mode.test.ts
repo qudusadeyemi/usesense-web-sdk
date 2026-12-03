@@ -39,7 +39,7 @@ describe('flows client, hosted mode', () => {
     const B = 'https://wt.example/functions/v1/watchtower-api/flow-runs/fr%201/hosted';
     const T = 't=tok%2F%2B%3D';
     expect([0, 1, 2, 3, 4, 5].map((i) => `${call(i).method} ${call(i).url}`)).toEqual([
-      `GET ${B}?${T}&caps=device_signals_v1,location_v1,address_capture_v1,visit_v1`,
+      `GET ${B}?${T}&caps=device_signals_v1,location_v1,address_capture_v1,agent_visit_v1`,
       `POST ${B}/advance?${T}`,
       `POST ${B}/device-signals?${T}`,
       `POST ${B}/init-session?${T}`,
@@ -48,8 +48,8 @@ describe('flows client, hosted mode', () => {
     ]);
     for (let i = 0; i < 6; i++) expect(call(i).headers).not.toHaveProperty('authorization');
     // Bodies match the hosted page's.
-    expect(call(1).body).toEqual({ inputs: { a: 1 }, client: { capabilities: ['device_signals_v1', 'location_v1', 'address_capture_v1', 'visit_v1'] } });
-    expect(call(2).body).toEqual({ nonce: 'n1', channel_integrity: { x: 1 }, client: { capabilities: ['device_signals_v1', 'location_v1', 'address_capture_v1', 'visit_v1'] } });
+    expect(call(1).body).toEqual({ inputs: { a: 1 }, client: { capabilities: ['device_signals_v1', 'location_v1', 'address_capture_v1', 'agent_visit_v1'] } });
+    expect(call(2).body).toEqual({ nonce: 'n1', channel_integrity: { x: 1 }, client: { capabilities: ['device_signals_v1', 'location_v1', 'address_capture_v1', 'agent_visit_v1'] } });
     expect(call(4).body).toEqual({ data: 'b64', mimeType: 'image/jpeg', side: 'single', documentType: 'passport', captureMethod: 'camera', captureSource: { schema: 1 } });
   });
 
@@ -67,7 +67,7 @@ describe('flows client, hosted mode', () => {
     const { c, call } = client('sdk');
     await c.get();
     await c.initSession('tool_1');
-    expect(call(0).url).toBe('https://wt.example/functions/v1/watchtower-api/v1/sdk/flow-runs/fr%201?caps=device_signals_v1,location_v1,address_capture_v1,visit_v1');
+    expect(call(0).url).toBe('https://wt.example/functions/v1/watchtower-api/v1/sdk/flow-runs/fr%201?caps=device_signals_v1,location_v1,address_capture_v1,agent_visit_v1');
     expect(call(0).headers.authorization).toBe('Bearer tok/+=');
     expect(call(0).url).not.toContain('tok');
     // The server recognises the web SDK only from this block (passive-first policy).

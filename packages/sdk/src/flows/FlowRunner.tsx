@@ -623,7 +623,7 @@ function Surface(props: SurfaceProps) {
   // The run waits on a booked visit: the booked screen, in place of the
   // server's generic waiting screen. Its button is the same advance.
   if (action.kind === 'info' && props.visitWait) {
-    return <VisitBookedSurface wait={props.visitWait} color={props.primary} busy={props.busy} onCheckAgain={props.onSubmitConsent} />;
+    return <VisitBookedSurface wait={props.visitWait} color={props.primary} busy={props.busy} onCheckAgain={props.onSubmitConsent} changeApi={props.addressApi} />;
   }
   if (action.kind === 'info') {
     return <InfoSurface action={action} color={props.primary} busy={props.busy} onAdvance={props.onSubmitConsent} onCancel={props.onCancel} />;

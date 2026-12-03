@@ -9,14 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Agent visit screens (`visit_v1`, Human at Address 12.2).** The runner
+- **Agent visit screens (`agent_visit_v1`, Human at Address 12.2; not
+  `visit_v1`, which stays the Phase 2 visit-monitoring capability).** The runner
   renders the `visit` capture kind: when the person is usually at the address
   (the offered working days and a band, a phone number only when the run has
   none, optional directions), what to expect, then "Book the visit", which
   records the `address.agent_visit` consent on the run's consent route before
   the answer. "Another way" under customer choice, and the rebooking screen
   after a visit that could not be completed. While the run waits on the
-  visit, the booked screen replaces the generic waiting screen. `visit_v1` is
+  visit, the booked screen replaces the generic waiting screen. `agent_visit_v1` is
   announced on every page (`VISIT_CAPABILITY`): the screens need no camera.
 - **"This is wrong" (15.5).** The end screen of a run where an address step
   went to review or was not accepted offers "This is wrong": the five
@@ -31,6 +32,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   again. New option `step` names the step for a link whose action does not
   say. `CheckInLinkResult.kind` is set when the link was not a check-in. The
   web never takes a passive window.
+- **What was asked, followed directly.** A reviewer's request or a dispute
+  link now opens the step it asks for, from `requested.kind` in the exchange
+  answer (else `k=` in the link): a check-in, re-entering the address, a
+  proof-of-address upload (multipart, original bytes, with the
+  `address.document` consent), or the "Which is right?" bill-and-home
+  answer. A request that is no longer open says nothing more is needed. An
+  agent visit asked from a link says the operator will arrange it.
+- **Change or cancel a booked visit** from the booked screen, on the run's
+  route (or the claim's from a link). Changing stops once the provider has
+  the visit (409 `visit_already_booked`); cancelling stays on offer.
+- Recapture reads country profiles and regions under the old claim with the
+  address token, and sends the `address.claim` consent with the new address.
 
 ### Changed
 

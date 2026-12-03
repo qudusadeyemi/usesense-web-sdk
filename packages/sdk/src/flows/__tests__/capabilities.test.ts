@@ -11,7 +11,7 @@ const OK = { hasGetUserMedia: true, secureContext: true, policyAllowsCamera: tru
 
 describe('runnerCapabilities', () => {
   it('announces the check-in and the door photo where the camera can open', () => {
-    expect(runnerCapabilities(OK)).toEqual(['device_signals_v1', 'location_v1', 'address_capture_v1', 'visit_v1', 'check_in_v1', 'door_photo_v1']);
+    expect(runnerCapabilities(OK)).toEqual(['device_signals_v1', 'location_v1', 'address_capture_v1', 'agent_visit_v1', 'check_in_v1', 'door_photo_v1']);
     expect(CHECK_IN_CAPABILITY).toBe('check_in_v1');
     expect(DOOR_PHOTO_CAPABILITY).toBe('door_photo_v1');
   });
@@ -19,7 +19,7 @@ describe('runnerCapabilities', () => {
     expect(runnerCapabilities({ ...OK, secureContext: false })).not.toContain('check_in_v1');
   });
   it('keeps them back without getUserMedia', () => {
-    expect(runnerCapabilities({ ...OK, hasGetUserMedia: false })).toEqual(['device_signals_v1', 'location_v1', 'address_capture_v1', 'visit_v1']);
+    expect(runnerCapabilities({ ...OK, hasGetUserMedia: false })).toEqual(['device_signals_v1', 'location_v1', 'address_capture_v1', 'agent_visit_v1']);
   });
   it('keeps them back in a frame whose policy forbids the camera (no allow="camera")', () => {
     expect(cameraUsable({ ...OK, policyAllowsCamera: false })).toBe(false);
@@ -44,7 +44,7 @@ describe('the client declares what the page can do', () => {
       await c.get();
       await c.advance({});
       const [getUrl] = fetcher.mock.calls[0] as unknown as [string];
-      expect(getUrl).toContain('caps=device_signals_v1,location_v1,address_capture_v1,visit_v1,check_in_v1,door_photo_v1');
+      expect(getUrl).toContain('caps=device_signals_v1,location_v1,address_capture_v1,agent_visit_v1,check_in_v1,door_photo_v1');
       const [, init] = fetcher.mock.calls[1] as unknown as [string, RequestInit];
       expect(JSON.parse(init.body as string).client.capabilities).toContain('door_photo_v1');
     } finally {

@@ -14,8 +14,12 @@
 import { txt, type FlowCopy } from './copy';
 import type { FlowRunView, VisitBand, VisitConfig } from './types';
 
-/** Capability string for the `visit` kind. */
-export const VISIT_CAPABILITY = 'visit_v1';
+/**
+ * Capability string for the `visit` kind (haa-phase3-contract.md, renamed
+ * from `visit_v1`, which keeps only its Phase 2 meaning: visit monitoring
+ * at observation setup, never announced by the web).
+ */
+export const VISIT_CAPABILITY = 'agent_visit_v1';
 /** The visit tool's catalogue id. */
 export const VISIT_TOOL_ID = 'residency_agent_visit';
 /** The consent purpose a visit needs before it is booked (AV-3). */
@@ -132,6 +136,8 @@ export function anotherWayInputs(): Record<string, unknown> {
 /** What the booked screen says about a visit the run waits on. */
 export interface VisitWait {
   status: string;
+  /** The visit's id, for "Change or cancel" (`signals.address.visit.id`); null when not sent. */
+  visitId: string | null;
   /** The approval a visit needs before it is booked (AV-2). */
   awaitingApproval: boolean;
 }
@@ -150,10 +156,10 @@ export function visitWaitFor(view: FlowRunView | null | undefined): VisitWait | 
   const last = runs[runs.length - 1] as { toolId?: unknown; verdict?: unknown; signals?: Record<string, unknown> } | undefined;
   if (!last || last.toolId !== VISIT_TOOL_ID || last.verdict !== 'pending') return null;
   const sig = last.signals ?? {};
-  const visit = (sig.visit ?? (sig.address as Record<string, unknown> | undefined)?.visit) as { status?: unknown } | undefined;
+  const visit = (sig.visit ?? (sig.address as Record<string, unknown> | undefined)?.visit) as { status?: unknown; id?: unknown } | undefined;
   const status = typeof visit?.status === 'string' ? visit.status : null;
   if (!status || ['completed', 'declined', 'failed', 'cancelled'].includes(status)) return null;
-  return { status, awaitingApproval: status === 'awaiting_authorisation' };
+  return { status, visitId: typeof visit?.id === 'string' && visit.id ? visit.id : null, awaitingApproval: status === 'awaiting_authorisation' };
 }
 
 /** "home" or "shop" from the run's address step, for "When are you usually at your home?"; null when unknown. */
@@ -163,4 +169,37 @@ export function placeWordFor(view: FlowRunView | null | undefined): 'home' | 'sh
     if (pt === 'home' || pt === 'shop') return pt;
   }
   return null;
+}
+
+/**
+ * The next `count` working days (Monday to Friday) from tomorrow, local
+ * dates, for changing a booked visit's times: the booked view does not carry
+ * the offered days, and the server takes 1 to 7 days that are not past.
+ */
+export function nextWorkingDays(now: Date = new Date(), count = 4): string[] {
+  const out: string[] = [];
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  while (out.length < count) {
+    d.setDate(d.getDate() + 1);
+    const wd = d.getDay();
+    if (wd === 0 || wd === 6) continue;
+    out.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
+  }
+  return out;
+}
+
+/** The customer's view of a visit after a change or cancel (contract section 5). */
+export interface CustomerVisit {
+  visit_id: string;
+  status: string;
+  availability?: { days: string[]; band: VisitBand } | null;
+  attempt?: number;
+  booked_at?: string | null;
+  closed_reason?: string | null;
+}
+
+/** "Change or cancel" on a booked visit, under the run's token or the claim's address token. */
+export interface VisitChangeApi {
+  changeVisit(visitId: string, availability: { days: string[]; band: VisitBand }): Promise<CustomerVisit>;
+  cancelVisit(visitId: string): Promise<CustomerVisit>;
 }

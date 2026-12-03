@@ -44,6 +44,10 @@ export interface PromptLink {
   action: string | null;
   windowId: string | null;
   claimId: string | null;
+  /** What a reviewer's request or a dispute asks for (`k=`), when the link says. */
+  requestedKind?: string | null;
+  /** The request's id (`r=`). */
+  requestId?: string | null;
 }
 
 const ID = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -56,7 +60,12 @@ export function parsePromptLink(href: string): PromptLink {
   const q = url.searchParams;
   const h = new URLSearchParams(url.hash.replace(/^#/, ''));
   const get = (k: string) => q.get(k) ?? h.get(k);
-  return { code: clean(get('code')), notificationId: clean(get('n')), action: clean(get('a')), windowId: clean(get('w')), claimId: clean(get('c')) };
+  const out: PromptLink = { code: clean(get('code')), notificationId: clean(get('n')), action: clean(get('a')), windowId: clean(get('w')), claimId: clean(get('c')) };
+  const k = clean(get('k'));
+  const r = clean(get('r'));
+  if (k) out.requestedKind = k;
+  if (r) out.requestId = r;
+  return out;
 }
 
 /** The link with the exchange code taken out, from the query and the fragment. */
@@ -133,6 +142,42 @@ export interface AddressToken {
   subjectAddress?: SubjectAddress | null;
   /** The operator's display name; undefined when not sent, null when none. */
   operatorName?: string | null;
+  /** An address token's purpose (`evidence_request`, `dispute`, `monitoring`, `operator`), when the server says. */
+  purpose?: string | null;
+  /** What was asked, when the server says (contract, "What was asked"). */
+  requested?: RequestedStep | null;
+}
+
+/** What a reviewer's request or a dispute asks the customer for. */
+export interface RequestedStep {
+  /** `check_in`, `re_enter_address`, `document`, `agent_visit`, `which_is_right`. */
+  kind: string;
+  request_id?: string | null;
+  /** `open`, `fulfilled`, `lapsed`, `cancelled`, or null when unknown. */
+  state?: string | null;
+  due_at?: string | null;
+  dispute_id?: string | null;
+}
+
+/** The TL-16 answers to "Your bill shows ... Which is right?" (`which_is_right`). */
+export type BillHomeAnswer = 'bill_for_another_place' | 'live_at_bill_address' | 'both_mine';
+
+/** A proof of address sent from a link (POST /v1/address/claims/{id}/documents). */
+export interface ClaimDocumentUpload {
+  file: Blob;
+  fileName: string;
+  captureMethod: 'camera' | 'upload';
+  holderRelation?: string;
+  consent: { textVersion: string; locale: string; screenId: string };
+}
+
+/** What the claim document route answers: received (201) or failed with a retake allowed (200). */
+export interface ClaimDocumentAnswer {
+  document_id?: string;
+  status: 'received' | 'failed' | string;
+  reason?: string;
+  request_id?: string | null;
+  dispute_id?: string | null;
 }
 
 /**
@@ -226,12 +271,18 @@ export interface AddressTokenClient {
   recapture(token: AddressToken, body: Record<string, unknown>): Promise<RecaptureAnswer>;
   /**
    * The country profile and region lists for re-entering the address, read
-   * with the address token. The contract names no address-token route for
-   * them yet; these are the reference routes (16.2), which accept an address
-   * token only once the server mounts them for it.
+   * with the address token under the old claim (16.2,
+   * GET /v1/address/claims/{id}/profiles/{country} and .../regions).
    */
   profile(token: AddressToken, country: string): Promise<AddressProfileResponse>;
   regions(token: AddressToken, query: { country: string; parent?: string | null; q?: string | null }): Promise<AddressRegionListing>;
+  /** A proof of address for a reviewer's request or a dispute (multipart, the original bytes). */
+  uploadDocument(token: AddressToken, upload: ClaimDocumentUpload): Promise<ClaimDocumentAnswer>;
+  /** The answer to "Which is right?" (POST .../answers, question bill_home). 204. */
+  answerBillHome(token: AddressToken, answer: BillHomeAnswer): Promise<void>;
+  /** "Change or cancel" on a booked visit, under the address token. */
+  changeVisit(token: AddressToken, visitId: string, availability: { days: string[]; band: string }): Promise<unknown>;
+  cancelVisit(token: AddressToken, visitId: string): Promise<unknown>;
 }
 
 /** The claim routes' base, for an address token. */
@@ -255,11 +306,13 @@ export function createAddressTokenClient(opts: { apiBaseUrl?: string; fetcher?: 
   const origin = apiOrigin(opts.apiBaseUrl);
   async function send<T>(path: string, body: unknown, token?: string, noContent = false, method: 'POST' | 'GET' = 'POST'): Promise<T> {
     let res: Response;
+    // A FormData body sets its own multipart content type.
+    const form = typeof FormData !== 'undefined' && body instanceof FormData;
     try {
       res = await f(`${origin}${path}`, {
         method,
-        headers: { ...(method === 'POST' ? { 'content-type': 'application/json' } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) },
-        body: method === 'POST' ? JSON.stringify(body) : undefined,
+        headers: { ...(method === 'POST' && !form ? { 'content-type': 'application/json' } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) },
+        body: method === 'POST' ? (form ? body as FormData : JSON.stringify(body)) : undefined,
         // The token is a header the page set; nothing for the browser to store.
         credentials: 'omit',
       });
@@ -279,12 +332,15 @@ export function createAddressTokenClient(opts: { apiBaseUrl?: string; fetcher?: 
       const r = await send<{
         token?: string; token_type?: string; expires_at?: string; window_id?: string | null; claim_id?: string | null;
         subject_address?: SubjectAddress | null; operator_name?: string | null;
+        purpose?: string | null; requested?: RequestedStep | null;
       }>('/v1/address/tokens/exchange', { code, binding });
       if (!r || typeof r.token !== 'string' || !r.token) throw new FlowError('token_invalid', 'The link could not be opened');
       return {
         token: r.token, tokenType: r.token_type ?? '', expiresAt: r.expires_at ?? null, windowId: r.window_id ?? null, claimId: r.claim_id ?? null,
         ...('subject_address' in r ? { subjectAddress: r.subject_address ?? null } : {}),
         ...('operator_name' in r ? { operatorName: r.operator_name ?? null } : {}),
+        ...('purpose' in r ? { purpose: r.purpose ?? null } : {}),
+        ...('requested' in r ? { requested: r.requested && typeof r.requested.kind === 'string' ? r.requested : null } : {}),
       };
     },
     // `purpose` is what the route reads; the client context and capabilities
@@ -308,12 +364,28 @@ export function createAddressTokenClient(opts: { apiBaseUrl?: string; fetcher?: 
     },
     openDispute: (t, body) => send<DisputeAnswer>(`${claimBase(t)}/disputes`, body, t.token),
     recapture: (t, body) => send<RecaptureAnswer>(`${claimBase(t)}/recapture`, body, t.token),
-    profile: (t, country) => send<AddressProfileResponse>(`/v1/address/profiles/${encodeURIComponent(country.toUpperCase())}`, undefined, t.token, false, 'GET'),
+    profile: (t, country) => send<AddressProfileResponse>(`${claimBase(t)}/profiles/${encodeURIComponent(country.toUpperCase())}`, undefined, t.token, false, 'GET'),
     regions: (t, { country, parent, q }) => {
       const p = new URLSearchParams({ country: country.toUpperCase() });
       if (parent) p.set('parent', parent);
       if (q) p.set('q', q);
-      return send<AddressRegionListing>(`/v1/address/regions?${p.toString()}`, undefined, t.token, false, 'GET');
+      return send<AddressRegionListing>(`${claimBase(t)}/regions?${p.toString()}`, undefined, t.token, false, 'GET');
     },
+    uploadDocument: (t, u) => {
+      const fd = new FormData();
+      fd.append('file', u.file, u.fileName);
+      fd.append('captureMethod', u.captureMethod);
+      if (u.holderRelation) fd.append('holder_relation', u.holderRelation);
+      fd.append('consent_purpose', 'address.document');
+      fd.append('consent_text_version', u.consent.textVersion);
+      fd.append('consent_locale', u.consent.locale);
+      fd.append('consent_screen_id', u.consent.screenId);
+      return send<ClaimDocumentAnswer>(`${claimBase(t)}/documents`, fd, t.token);
+    },
+    answerBillHome: async (t, answer) => {
+      await send<void>(`${claimBase(t)}/answers`, { question: 'bill_home', answer }, t.token, true);
+    },
+    changeVisit: (t, id, availability) => send<unknown>(`${claimBase(t)}/visits/${encodeURIComponent(id)}/availability`, { availability }, t.token),
+    cancelVisit: (t, id) => send<unknown>(`${claimBase(t)}/visits/${encodeURIComponent(id)}/cancel`, {}, t.token),
   };
 }

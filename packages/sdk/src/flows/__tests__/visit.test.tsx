@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * The agent visit kind (visit_v1, Human at Address 12.2, AV-3, AV-21): the
+ * The agent visit kind (agent_visit_v1, Human at Address 12.2, AV-3, AV-21): the
  * availability and what-to-expect screens, the consent recorded before the
  * answer, "Another way", the rebooking screen, and the booked screen shown
  * while the run waits on the visit.
@@ -10,11 +10,11 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  VISIT_CAPABILITY, anotherWayInputs, bandLabel, buildVisitInputs, dayLabel, normaliseVisitPhone, placeWordFor, readVisitConfig, validateVisitDraft, visitWaitFor,
+  nextWorkingDays, VISIT_CAPABILITY, anotherWayInputs, bandLabel, buildVisitInputs, dayLabel, normaliseVisitPhone, placeWordFor, readVisitConfig, validateVisitDraft, visitWaitFor,
 } from '../visit';
 import { VisitBookedSurface, VisitSurface } from '../VisitSurface';
 import { runnerCapabilities } from '../capabilities';
-import type { FlowRunView, PendingAction, VisitConfig } from '../types';
+import { FlowError, type FlowRunView, type PendingAction, type VisitConfig } from '../types';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -37,10 +37,12 @@ function view(stepRuns: Record<string, unknown>[], cursor = 'visit'): FlowRunVie
 }
 
 describe('visit helpers', () => {
-  it('announces visit_v1 on every page: the screens need no camera', () => {
-    expect(VISIT_CAPABILITY).toBe('visit_v1');
-    expect(runnerCapabilities({ hasGetUserMedia: false })).toContain('visit_v1');
-    expect(runnerCapabilities({ hasGetUserMedia: true })).toContain('visit_v1');
+  it('announces agent_visit_v1 on every page: the screens need no camera', () => {
+    expect(VISIT_CAPABILITY).toBe('agent_visit_v1');
+    expect(runnerCapabilities({ hasGetUserMedia: false })).toContain('agent_visit_v1');
+    expect(runnerCapabilities({ hasGetUserMedia: true })).toContain('agent_visit_v1');
+    // Not visit_v1: that is the Phase 2 visit-monitoring capability.
+    expect(runnerCapabilities({ hasGetUserMedia: true })).not.toContain('visit_v1');
     // Never a background kind on the web.
     expect(runnerCapabilities({ hasGetUserMedia: true }).some((c) => /observation|door_scan|radio|activity/.test(c))).toBe(false);
   });
@@ -83,7 +85,8 @@ describe('visit helpers', () => {
 
   it('knows when the run waits on a booked visit, and on an approval', () => {
     const run = (status: string, verdict = 'pending', toolId = 'residency_agent_visit') => ({ stepId: 'visit', toolId, verdict, signals: { visit: { status } } });
-    expect(visitWaitFor(view([run('requested')]))).toEqual({ status: 'requested', awaitingApproval: false });
+    expect(visitWaitFor(view([run('requested')]))).toEqual({ status: 'requested', visitId: null, awaitingApproval: false });
+    expect(visitWaitFor(view([{ stepId: 'visit', toolId: 'residency_agent_visit', verdict: 'pending', signals: { address: { visit: { id: 'v_1', status: 'requested' } } } }]))?.visitId).toBe('v_1');
     expect(visitWaitFor(view([run('awaiting_authorisation')]))?.awaitingApproval).toBe(true);
     expect(visitWaitFor(view([{ stepId: 'visit', toolId: 'residency_agent_visit', verdict: 'pending', signals: { address: { visit: { status: 'accepted' } } } }]))?.status).toBe('accepted');
     expect(visitWaitFor(view([run('completed')]))).toBeNull();
@@ -199,12 +202,64 @@ describe('visit screens', () => {
 
   it('shows the booked screen, and the approval wait', async () => {
     const onCheckAgain = vi.fn();
-    await act(async () => { root.render(<VisitBookedSurface wait={{ status: 'requested', awaitingApproval: false }} color="#123" busy={false} onCheckAgain={onCheckAgain} />); });
+    await act(async () => { root.render(<VisitBookedSurface wait={{ status: 'requested', visitId: null, awaitingApproval: false }} color="#123" busy={false} onCheckAgain={onCheckAgain} />); });
     expect(host.querySelector('h1')?.textContent).toBe('Your visit is booked');
     expect(host.textContent).toMatch(/ID card or NIN slip/);
     await click('Check again');
     expect(onCheckAgain).toHaveBeenCalled();
-    await act(async () => { root.render(<VisitBookedSurface wait={{ status: 'awaiting_authorisation', awaitingApproval: true }} color="#123" busy={false} onCheckAgain={() => {}} />); });
+    await act(async () => { root.render(<VisitBookedSurface wait={{ status: 'awaiting_authorisation', visitId: null, awaitingApproval: true }} color="#123" busy={false} onCheckAgain={() => {}} />); });
     expect(host.querySelector('h1')?.textContent).toBe('We are arranging your visit');
+  });
+
+  it('changes the times before the provider has the visit, and says so when it already has it', async () => {
+    const changeVisit = vi.fn()
+      .mockResolvedValueOnce({ visit_id: 'v_1', status: 'awaiting_authorisation' })
+      .mockRejectedValueOnce(new FlowError('unknown', 'x', 'visit_already_booked', undefined, 409));
+    const cancelVisit = vi.fn();
+    const wait = { status: 'awaiting_authorisation', visitId: 'v_1', awaitingApproval: true };
+    await act(async () => { root.render(<VisitBookedSurface wait={wait} color="#123" busy={false} onCheckAgain={() => {}} changeApi={{ changeVisit, cancelVisit }} now={new Date(2026, 11, 4)} />); });
+    await click('Change the times');
+    expect(host.querySelector('h1')?.textContent).toBe('Change the times');
+    await check('Monday');
+    await check('Evening');
+    await click('Save the new times');
+    await flush();
+    expect(changeVisit).toHaveBeenCalledWith('v_1', { days: ['2026-12-07'], band: 'evening' });
+    expect(host.textContent).toMatch(/Your times were changed/);
+    await click('Change the times');
+    await check('Tuesday');
+    await check('Morning');
+    await click('Save the new times');
+    await flush();
+    expect(host.textContent).toMatch(/already has your visit/);
+    // Change is no longer offered; cancel still is.
+    expect([...host.querySelectorAll('button')].some((b) => b.textContent === 'Change the times')).toBe(false);
+    expect([...host.querySelectorAll('button')].some((b) => b.textContent === 'Cancel the visit')).toBe(true);
+    expect(cancelVisit).not.toHaveBeenCalled();
+  });
+
+  it('cancels after asking once on the screen, then re-reads the run', async () => {
+    const cancelVisit = vi.fn(async () => ({ visit_id: 'v_1', status: 'cancelled' }));
+    const onCheckAgain = vi.fn();
+    await act(async () => { root.render(<VisitBookedSurface wait={{ status: 'requested', visitId: 'v_1', awaitingApproval: false }} color="#123" busy={false} onCheckAgain={onCheckAgain} changeApi={{ changeVisit: vi.fn(), cancelVisit }} />); });
+    await click('Cancel the visit');
+    expect(host.querySelector('h1')?.textContent).toBe('Cancel the visit?');
+    expect(cancelVisit).not.toHaveBeenCalled();
+    await click('Yes, cancel the visit');
+    await flush();
+    expect(cancelVisit).toHaveBeenCalledWith('v_1');
+    expect(onCheckAgain).toHaveBeenCalled();
+  });
+
+  it('offers no change or cancel without the visit id', async () => {
+    await act(async () => { root.render(<VisitBookedSurface wait={{ status: 'requested', visitId: null, awaitingApproval: false }} color="#123" busy={false} onCheckAgain={() => {}} changeApi={{ changeVisit: vi.fn(), cancelVisit: vi.fn() }} />); });
+    expect(host.textContent).not.toMatch(/Cancel the visit|Change the times/);
+  });
+});
+
+describe('next working days', () => {
+  it('skips the weekend and starts tomorrow', () => {
+    // Friday 4 December 2026.
+    expect(nextWorkingDays(new Date(2026, 11, 4))).toEqual(['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10']);
   });
 });

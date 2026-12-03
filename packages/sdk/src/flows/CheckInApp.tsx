@@ -24,7 +24,7 @@ import { useEffect, useRef, useState } from 'react';
 import { PrimerFrame } from '../components/FacePrimer';
 import { VerificationCaptureEngine } from '../components/VerificationCaptureEngine';
 import type { CaptureSessionData, Environment } from '../types';
-import { createAddressTokenClient, newWebBinding, takePromptLink, windowTokenFrom, type AddressToken, type AddressTokenClient, type PromptLink } from './address-token';
+import { createAddressTokenClient, newWebBinding, takePromptLink, windowTokenFrom, type BillHomeAnswer, type AddressToken, type AddressTokenClient, type PromptLink } from './address-token';
 import { CheckInSurface } from './CheckInSurface';
 import { buildCheckInBody, checkInOutcomeCopy, type CheckInBurst } from './check-in';
 import { mergeCopy, txt, type FlowCopy } from './copy';
@@ -34,6 +34,9 @@ import { isStepRefusal, stepRefusedText } from './run-state';
 import { linkIntent, type LinkStep } from './link-intent';
 import { AddressSurface, type AddressApi } from './AddressSurface';
 import { DisputeSurface } from './DisputeSurface';
+import { ClaimDocumentSurface } from './ClaimDocumentSurface';
+import { ADDRESS_CONSENT_SCREEN, ADDRESS_TEXT_VERSION, consentLocale } from './address';
+import type { ConsentBody } from './address-client';
 import type { DisputeResult } from './dispute';
 import { CopyCtx, PrimaryButton, ResultFocus, SecondaryButton, Spinner, ThemeCtx, primerTokens } from './ui';
 import { apiV1Base } from '../utils/api-base';
@@ -110,6 +113,8 @@ type Phase =
   | { kind: 'choose'; options: LinkStep[] }
   | { kind: 'dispute' }
   | { kind: 'recapture'; errors: Record<string, string> }
+  | { kind: 'document' }
+  | { kind: 'which_is_right'; notice?: string }
   | { kind: 'message'; title: string; body: string; result: CheckInLinkResult }
   | { kind: 'failed'; error: FlowError };
 
@@ -132,6 +137,8 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
   // and the claim's address token is kept beside it.
   const tokenRef = useRef<AddressToken | null>(null);
   const addressTokenRef = useRef<AddressToken | null>(null);
+  // The address.claim grant given on the recapture's confirm screen, sent with the recapture.
+  const recaptureConsentRef = useRef<ConsentBody | null>(null);
   const startedRef = useRef(false);
   // The exchange's binding for this page, in memory beside the token.
   const bindingRef = useRef<string>(newWebBinding());
@@ -158,7 +165,9 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
         const address = t.tokenType === 'address';
         tokenRef.current = { ...t, windowId: address ? null : t.windowId ?? link.windowId, claimId: t.claimId ?? link.claimId };
         setWhose({ address: t.subjectAddress ?? null, operator: t.operatorName ?? null });
-        void follow(linkIntent(tokenRef.current, link.action, options.step));
+        // What was asked: the exchange's answer first, else the link's `k=`.
+        const asked = t.requested ?? (link.requestedKind ? { kind: link.requestedKind } : null);
+        void follow(linkIntent(tokenRef.current, link.action, options.step, asked));
       },
       (e) => setPhase({ kind: 'failed', error: e instanceof FlowError ? e : new FlowError('unknown', String(e)) }),
     );
@@ -198,6 +207,33 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
       case 'choose':
         setPhase({ kind: 'choose', options: intent.options });
         return;
+      case 'document':
+        setPhase({ kind: 'document' });
+        return;
+      case 'which_is_right':
+        setPhase({ kind: 'which_is_right' });
+        return;
+      case 'nothing_needed':
+        setPhase({
+          kind: 'message',
+          title: txt(copy?.link?.nothingNeeded, 'Nothing more is needed'),
+          body: txt(copy?.link?.nothingNeededBody, 'This request is already closed. You do not need to do anything.'),
+          result: { received: false, messageKey: 'request.closed', kind: 'answer' },
+        });
+        return;
+      case 'agent_visit': {
+        // No route books a visit from a link: the operator arranges it with
+        // the person's times and consent (POST /v1/address/visits).
+        const op = whoseOperator(token) ?? options.displayName;
+        setPhase({
+          kind: 'message',
+          title: txt(copy?.link?.visitByOperator, 'A visit will be arranged'),
+          body: txt(copy?.link?.visitByOperatorBody, '{operator} will contact you to agree the times. The agent will carry ID and will never ask for money, a PIN or a code.')
+            .replace('{operator}', op || 'The company that asked you to verify'),
+          result: { received: true, messageKey: 'agent_visit.by_operator', kind: 'answer' },
+        });
+        return;
+      }
       case 'move_answer': {
         setPhase({ kind: 'submitting' });
         try {
@@ -225,7 +261,16 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
     if (!token) return;
     setPhase({ kind: 'submitting' });
     try {
-      const r = await clientRef.current.recapture(token, inputs);
+      // 20.1: a new claim outside the run needs its own `address.claim`
+      // grant, sent with it: the one recorded on the confirm screen.
+      const g = recaptureConsentRef.current;
+      const consent = {
+        purpose: 'address.claim',
+        text_version: g?.text_version ?? ADDRESS_TEXT_VERSION,
+        locale: g?.locale ?? consentLocale(),
+        screen_id: g?.screen_id ?? ADDRESS_CONSENT_SCREEN,
+      };
+      const r = await clientRef.current.recapture(token, { ...inputs, consent });
       const next = r.next;
       if (next && (next.kind === 'check_in' || next.kind === 'window')) {
         const w = windowTokenFrom(next.setup ?? null, { ...token, claimId: r.claim_id });
@@ -378,8 +423,8 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
     const api: AddressApi = {
       profile: (country) => clientRef.current.profile(token, country),
       regions: (q) => clientRef.current.regions(token, q),
-      // The recapture route records the claim; there is no consent route for a claim token.
-      recordConsent: async () => {},
+      // No consent route for a claim token: the grant goes with the recapture (20.1).
+      recordConsent: async (b) => { recaptureConsentRef.current = b; },
     };
     body = (
       <AddressSurface
@@ -390,6 +435,43 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
         api={api}
         onSubmit={(inputs) => void sendRecapture(inputs)}
       />
+    );
+  } else if (phase.kind === 'document') {
+    const token = addressTokenRef.current ?? tokenRef.current!;
+    body = (
+      <ClaimDocumentSurface
+        color={theme.primary}
+        onUpload={(u) => clientRef.current.uploadDocument(token, u)}
+        onDone={(messageKey) => onResult({ received: true, messageKey, kind: 'answer' })}
+      />
+    );
+  } else if (phase.kind === 'which_is_right') {
+    const token = addressTokenRef.current ?? tokenRef.current!;
+    const l = copy?.link;
+    const answer = async (a: BillHomeAnswer) => {
+      setPhase({ kind: 'submitting' });
+      try {
+        await clientRef.current.answerBillHome(token, a);
+        setPhase({
+          kind: 'message',
+          title: txt(l?.answered, 'Thank you'),
+          body: txt(l?.answeredBody, 'Your answer was sent. You do not need to do anything else now.'),
+          result: { received: true, messageKey: 'bill_home.recorded', kind: 'answer' },
+        });
+      } catch (e) {
+        if (e instanceof FlowError && e.serverCode === 'question_not_open') {
+          setPhase({ kind: 'message', title: txt(l?.nothingNeeded, 'Nothing more is needed'), body: txt(l?.nothingNeededBody, 'This request is already closed. You do not need to do anything.'), result: { received: false, messageKey: 'request.closed', kind: 'answer' } });
+        } else {
+          setPhase({ kind: 'which_is_right', notice: stepRefusedText(e, copy) });
+        }
+      }
+    };
+    body = (
+      <ResultFocus title={txt(l?.billHomeTitle, 'Your bill and your home are in different places. Which is right?')} subtitle={phase.notice ?? txt(l?.billHomeSubtitle, 'Choose the answer that fits.')}>
+        <SecondaryButton onClick={() => void answer('live_at_bill_address')}>{txt(l?.billHomeLiveThere, "I live at the bill's address")}</SecondaryButton>
+        <SecondaryButton onClick={() => void answer('bill_for_another_place')}>{txt(l?.billHomeAnotherPlace, 'The bill is for another place')}</SecondaryButton>
+        <SecondaryButton onClick={() => void answer('both_mine')}>{txt(l?.billHomeBoth, 'Both are mine')}</SecondaryButton>
+      </ResultFocus>
     );
   } else if (phase.kind === 'message') {
     const m = phase;
@@ -457,4 +539,9 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
 /** The environment the init-session named, when it named a known one. */
 export function sessionEnvironment(v: unknown): Environment | undefined {
   return v === 'sandbox' || v === 'production' ? v : undefined;
+}
+
+/** The operator's name the exchange gave, when it gave one. */
+function whoseOperator(t: AddressToken): string | null {
+  return typeof t.operatorName === 'string' && t.operatorName.trim() ? t.operatorName.trim() : null;
 }

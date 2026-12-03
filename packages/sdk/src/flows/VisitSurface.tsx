@@ -27,9 +27,10 @@ import { txt } from './copy';
 import type { PendingAction } from './types';
 import { PrimaryButton, SecondaryButton, useCopy, useTheme } from './ui';
 import {
-  VISIT_DIRECTIONS_MAX, anotherWayInputs, bandLabel, buildVisitInputs, dayLabel, emptyVisitDraft, readVisitConfig, validateVisitDraft,
-  type VisitDraft, type VisitWait,
+  VISIT_DIRECTIONS_MAX, anotherWayInputs, bandLabel, buildVisitInputs, dayLabel, emptyVisitDraft, nextWorkingDays, readVisitConfig, validateVisitDraft,
+  type VisitChangeApi, type VisitDraft, type VisitWait,
 } from './visit';
+import { FlowError, type VisitBand } from './types';
 
 type VisitAction = Extract<PendingAction, { kind: 'capture'; capture: 'visit' }>;
 
@@ -201,27 +202,131 @@ export function VisitSurface({ action, color, busy, serverErrors, api, draft, on
  * The booked screen (12.2, "Booked"): shown in place of the server's
  * generic waiting screen while the run waits on the visit. "Check again"
  * is the waiting screen's own advance, which re-reads the visit.
+ *
+ * "Change or cancel" (contract section 5), when the visit's id is known:
+ * new times only before the provider has the visit (409
+ * visit_already_booked after, said in words, with cancel still on offer);
+ * cancelling asks once on the screen itself, since it ends the visit, then
+ * re-reads the run.
  */
-export function VisitBookedSurface({ wait, color, busy, onCheckAgain }: { wait: VisitWait; color: string; busy: boolean; onCheckAgain: () => void }) {
+export function VisitBookedSurface({ wait, color, busy, onCheckAgain, changeApi, now }: {
+  wait: VisitWait; color: string; busy: boolean; onCheckAgain: () => void;
+  /** The run's (or the claim's) change and cancel routes. Without it, or without the visit id, nothing is offered. */
+  changeApi?: VisitChangeApi | null;
+  /** For tests: today, for the days offered when changing the times. */
+  now?: Date;
+}) {
   const t = useTheme();
   const copy = useCopy();
   const v = copy?.visit;
   const headingRef = useRef<HTMLHeadingElement>(null);
   const titleId = useId();
-  useEffect(() => { headingRef.current?.focus(); }, [wait.awaitingApproval]);
-  const title = wait.awaitingApproval ? txt(v?.arrangingTitle, 'We are arranging your visit') : txt(v?.bookedTitle, 'Your visit is booked');
+  const bandName = useId();
+  const [mode, setMode] = useState<'view' | 'change' | 'cancel'>('view');
+  const [days, setDays] = useState<string[]>([]);
+  const [band, setBand] = useState<VisitBand | ''>('');
+  const [working, setWorking] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [locked, setLocked] = useState(false);
+  const offered = useMemo(() => nextWorkingDays(now), [now]);
+  useEffect(() => { headingRef.current?.focus(); }, [wait.awaitingApproval, mode]);
+  const canChange = !!changeApi && !!wait.visitId;
+  const held = busy || working;
+
+  const title = mode === 'change' ? txt(v?.changeTitle, 'Change the times')
+    : mode === 'cancel' ? txt(v?.cancelTitle, 'Cancel the visit?')
+    : wait.awaitingApproval ? txt(v?.arrangingTitle, 'We are arranging your visit') : txt(v?.bookedTitle, 'Your visit is booked');
+  const h1 = <h1 id={titleId} ref={headingRef} tabIndex={-1} style={{ fontSize: 24, fontWeight: 700, margin: 0, color: t.fg, fontFamily: t.fontDisplay, outline: 'none' }}>{title}</h1>;
+  const noticeLine = notice && <p role="alert" style={{ margin: 0, color: t.warning, fontFamily: t.fontBody, fontSize: 14 }}>{notice}</p>;
+  const section = (children: React.ReactNode) => <section aria-labelledby={titleId} style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', maxWidth: 380, textAlign: 'left' }}>{children}</section>;
+  const optionStyle = (on: boolean): React.CSSProperties => ({
+    display: 'flex', alignItems: 'center', gap: 10, padding: '12px 14px', minHeight: 44, boxSizing: 'border-box',
+    border: `1px solid ${on ? color : t.border}`, borderRadius: 12, background: t.card, color: t.fg, fontFamily: t.fontBody, fontSize: 15, cursor: 'pointer',
+  });
+
+  const save = async () => {
+    if (!changeApi || !wait.visitId) return;
+    if (days.length === 0 || !band) { setNotice(days.length === 0 ? txt(v?.pickDay, 'Choose at least one day.') : txt(v?.pickBand, 'Choose a time of day.')); return; }
+    setWorking(true);
+    try {
+      await changeApi.changeVisit(wait.visitId, { days: offered.filter((d) => days.includes(d)), band });
+      setNotice(txt(v?.changed, 'Your times were changed.'));
+      setMode('view');
+    } catch (e) {
+      if (e instanceof FlowError && e.serverCode === 'visit_already_booked') {
+        setLocked(true);
+        setNotice(txt(v?.alreadyBooked, 'The agent already has your visit, so the times can no longer be changed here. You can still cancel it.'));
+        setMode('view');
+      } else {
+        setNotice(txt(copy?.errors?.stepRefused, 'That did not go through. Please try again.'));
+      }
+    } finally {
+      setWorking(false);
+    }
+  };
+  const cancelVisit = async () => {
+    if (!changeApi || !wait.visitId) return;
+    setWorking(true);
+    try {
+      await changeApi.cancelVisit(wait.visitId);
+      setWorking(false);
+      onCheckAgain();
+    } catch {
+      setWorking(false);
+      setNotice(txt(copy?.errors?.stepRefused, 'That did not go through. Please try again.'));
+      setMode('view');
+    }
+  };
+
+  if (mode === 'change') {
+    return section(<>
+      {h1}
+      <fieldset style={{ border: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <legend style={{ fontWeight: 600, color: t.fg, fontFamily: t.fontBody, fontSize: 14, padding: 0, marginBottom: 6 }}>{txt(v?.days, 'Days you are usually there')}</legend>
+        {offered.map((d) => (
+          <label key={d} style={optionStyle(days.includes(d))}>
+            <input type="checkbox" checked={days.includes(d)} disabled={held} style={{ accentColor: color, width: 18, height: 18 }}
+              onChange={() => setDays((p) => (p.includes(d) ? p.filter((x) => x !== d) : [...p, d]))} />
+            {dayLabel(d)}
+          </label>
+        ))}
+      </fieldset>
+      <fieldset style={{ border: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <legend style={{ fontWeight: 600, color: t.fg, fontFamily: t.fontBody, fontSize: 14, padding: 0, marginBottom: 6 }}>{txt(v?.band, 'Time of day')}</legend>
+        {(['morning', 'afternoon', 'evening'] as VisitBand[]).map((b) => (
+          <label key={b} style={optionStyle(band === b)}>
+            <input type="radio" name={bandName} checked={band === b} disabled={held} style={{ accentColor: color, width: 18, height: 18 }} onChange={() => setBand(b)} />
+            {bandLabel(b, v)}
+          </label>
+        ))}
+      </fieldset>
+      {noticeLine}
+      <PrimaryButton color={color} disabled={held} onClick={() => void save()}>{txt(v?.saveTimes, 'Save the new times')}</PrimaryButton>
+      <SecondaryButton disabled={held} onClick={() => { setNotice(null); setMode('view'); }}>{txt(v?.keep, 'Keep the visit as it is')}</SecondaryButton>
+    </>);
+  }
+  if (mode === 'cancel') {
+    return section(<>
+      {h1}
+      <p style={{ margin: 0, color: t.muted, fontFamily: t.fontBody, fontSize: 15 }}>{txt(v?.cancelBody, 'The agent will not come. You may be asked to confirm your address another way.')}</p>
+      {noticeLine}
+      <PrimaryButton color={color} disabled={held} onClick={() => void cancelVisit()}>{txt(v?.cancelConfirm, 'Yes, cancel the visit')}</PrimaryButton>
+      <SecondaryButton disabled={held} onClick={() => setMode('view')}>{txt(v?.keep, 'Keep the visit as it is')}</SecondaryButton>
+    </>);
+  }
   const body = wait.awaitingApproval
     ? txt(v?.arrangingBody, 'We will send you a message when the visit is booked. You do not need to stay on this screen.')
     : txt(v?.bookedBody, 'An agent will come in the times you gave. You do not need to stay on this screen.');
-  return (
-    <section aria-labelledby={titleId} style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', maxWidth: 380 }}>
-      <h1 id={titleId} ref={headingRef} tabIndex={-1} style={{ fontSize: 24, fontWeight: 700, margin: 0, color: t.fg, fontFamily: t.fontDisplay, outline: 'none' }}>{title}</h1>
-      <p style={{ margin: 0, color: t.muted, fontFamily: t.fontBody, fontSize: 15 }}>{body}</p>
-      <ul style={{ margin: 0, paddingLeft: 20, color: t.fg, fontFamily: t.fontBody, fontSize: 15 }}>
-        <li style={{ marginBottom: 6 }}>{txt(v?.bring, 'Have your ID card or NIN slip ready.')}</li>
-        <li>{txt(v?.expectNever, 'The agent will never ask for money, a PIN or a code.')}</li>
-      </ul>
-      <PrimaryButton color={color} disabled={busy} onClick={onCheckAgain}>{txt(v?.checkAgain, 'Check again')}</PrimaryButton>
-    </section>
-  );
+  return section(<>
+    {h1}
+    <p style={{ margin: 0, color: t.muted, fontFamily: t.fontBody, fontSize: 15 }}>{body}</p>
+    <ul style={{ margin: 0, paddingLeft: 20, color: t.fg, fontFamily: t.fontBody, fontSize: 15 }}>
+      <li style={{ marginBottom: 6 }}>{txt(v?.bring, 'Have your ID card or NIN slip ready.')}</li>
+      <li>{txt(v?.expectNever, 'The agent will never ask for money, a PIN or a code.')}</li>
+    </ul>
+    {noticeLine}
+    <PrimaryButton color={color} disabled={held} onClick={onCheckAgain}>{txt(v?.checkAgain, 'Check again')}</PrimaryButton>
+    {canChange && !locked && <SecondaryButton disabled={held} onClick={() => { setNotice(null); setDays([]); setBand(''); setMode('change'); }}>{txt(v?.change, 'Change the times')}</SecondaryButton>}
+    {canChange && <SecondaryButton disabled={held} onClick={() => { setNotice(null); setMode('cancel'); }}>{txt(v?.cancel, 'Cancel the visit')}</SecondaryButton>}
+  </>);
 }

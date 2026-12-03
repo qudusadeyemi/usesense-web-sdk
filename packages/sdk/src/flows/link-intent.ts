@@ -7,9 +7,14 @@
  *                                              (POST .../windows), then check in
  *   a=still_here | moved | only_away           NT-MOVE-CHECK: post the answer;
  *     (NT-MOVE-CHECK)                          "moved" then re-enters the address
- *   a=requested_step (NT-EVIDENCE-REQUEST),    the link does not say which step:
- *   a=open_result (NT-DISPUTE-UPDATE), other   the host names it (`step`), or the
- *                                              person picks from what the web can do
+ *   what was asked (`requested.kind` from the  check_in: the claim's check-in window;
+ *   exchange, else `k=` in the link)           re_enter_address: recapture; document:
+ *                                              the proof-of-address upload;
+ *                                              which_is_right: the bill-and-home answer;
+ *                                              agent_visit: arranged by the operator.
+ *                                              A request no longer open: nothing more
+ *   a=requested_step (NT-EVIDENCE-REQUEST),    with no kind (an older server): the host
+ *   a=open_result (NT-DISPUTE-UPDATE), other   names it (`step`), or the person picks
  *
  * The web never takes a passive window: a refresh or recapture that the
  * server would run passively is run as a check-in, the route every window
@@ -25,13 +30,32 @@ export type LinkIntent =
   | { kind: 'recapture' }
   | { kind: 'dispute' }
   | { kind: 'move_answer'; answer: 'still_here' | 'moved' | 'only_away' }
+  | { kind: 'document' }
+  | { kind: 'which_is_right' }
+  | { kind: 'agent_visit' }
+  | { kind: 'nothing_needed' }
   | { kind: 'choose'; options: LinkStep[] };
 
 const MOVE_ANSWERS = new Set(['still_here', 'moved', 'only_away']);
 
-export function linkIntent(token: { tokenType: string; windowId: string | null }, action: string | null, step?: LinkStep): LinkIntent {
+/** What was asked, from the exchange answer, else the link's `k=` (state unknown). */
+export interface AskedFor { kind: string; state?: string | null }
+
+export function linkIntent(token: { tokenType: string; windowId: string | null }, action: string | null, step?: LinkStep, asked?: AskedFor | null): LinkIntent {
   if (token.tokenType === 'observation' || (token.tokenType !== 'address' && token.windowId)) return { kind: 'window_check_in' };
   const refresh = action === 'check_in';
+  if (asked && asked.kind) {
+    // Fulfilled, lapsed or cancelled: nothing more to do. Unknown (null) is taken as open.
+    if (asked.state && asked.state !== 'open') return { kind: 'nothing_needed' };
+    switch (asked.kind) {
+      case 'check_in': return { kind: 'claim_check_in', refresh: false };
+      case 're_enter_address': return { kind: 'recapture' };
+      case 'document': return { kind: 'document' };
+      case 'which_is_right': return { kind: 'which_is_right' };
+      case 'agent_visit': return { kind: 'agent_visit' };
+      default: break;
+    }
+  }
   if (step === 'check_in') return { kind: 'claim_check_in', refresh };
   if (step === 'recapture') return { kind: 'recapture' };
   if (step === 'dispute') return { kind: 'dispute' };
