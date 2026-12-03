@@ -9,6 +9,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Agent visit screens (`visit_v1`, Human at Address 12.2).** The runner
+  renders the `visit` capture kind: when the person is usually at the address
+  (the offered working days and a band, a phone number only when the run has
+  none, optional directions), what to expect, then "Book the visit", which
+  records the `address.agent_visit` consent on the run's consent route before
+  the answer. "Another way" under customer choice, and the rebooking screen
+  after a visit that could not be completed. While the run waits on the
+  visit, the booked screen replaces the generic waiting screen. `visit_v1` is
+  announced on every page (`VISIT_CAPABILITY`): the screens need no camera.
+- **"This is wrong" (15.5).** The end screen of a run where an address step
+  went to review or was not accepted offers "This is wrong": the five
+  explanations and an optional statement, sent on the run's token. The
+  outcome uses the contract's words (sent, already open, limit reached).
+- **Claim links in `flows.checkIn`.** A claim's prompt link (an address
+  token) now works in a browser: a monitoring refresh opens the refresh
+  window and runs the check-in on it; a reviewer's or a dispute's check-in
+  opens the claim's check-in window; the move question posts its answer, and
+  "I've moved" re-enters the address on the address capture screen
+  (recapture) and runs what comes next; a dispute update can be disputed
+  again. New option `step` names the step for a link whose action does not
+  say. `CheckInLinkResult.kind` is set when the link was not a check-in. The
+  web never takes a passive window.
+
+### Changed
+
+- A proof-of-address PDF is uploaded as the original file
+  (`mimeType: application/pdf`) instead of its first page as a JPEG, so the
+  server can check the file's own history. Identity document PDFs are still
+  rendered to a JPEG.
+- A claim prompt link that does not say what it wants now shows a choice of
+  the steps the web can do, instead of "This link is not for a check-in".
+
 - **Location step in Flows.** The runner renders the `location` capture kind:
   one foreground location reading, for the "here now" check. It declares the
   new `location_v1` capability (`LOCATION_CAPABILITY`, now part of
