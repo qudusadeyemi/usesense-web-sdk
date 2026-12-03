@@ -30,6 +30,7 @@ export {
 export { LOCATION_CAPABILITY } from './location';
 export { ADDRESS_CAPABILITY } from './address';
 export { CHECK_IN_CAPABILITY, DOOR_PHOTO_CAPABILITY } from './capabilities';
+export { VISIT_CAPABILITY } from './visit';
 export type { CheckInLinkOptions, CheckInLinkResult } from './CheckInApp';
 export type { DeviceBinding, ForegroundEnv } from './device-signals';
 export type {
@@ -53,6 +54,8 @@ export type {
   PendingAction,
   RunFlowOptions,
   SubjectAddress,
+  VisitBand,
+  VisitConfig,
 } from './types';
 export type {
   FlowTheme, ThemePreference,

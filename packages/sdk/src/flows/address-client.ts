@@ -9,6 +9,8 @@
  *   GET  /v1/sdk/flow-runs/:id/address/regions?country=&parent=&q=
  *   POST /v1/sdk/flow-runs/:id/address/consents            (204)
  *   GET  /v1/sdk/flow-runs/:id/address/consents/collected
+ *   POST /v1/sdk/flow-runs/:id/address/disputes            (201, Phase 4)
+ *   POST /v1/sdk/flow-runs/:id/address/visits/:visitId/availability|cancel
  *
  * They are guarded by the run's own token check, which takes the token as a
  * Bearer header or as `?t=`. The SDK mode sends the Bearer, as every other
@@ -23,6 +25,8 @@
 import { FlowError } from './types';
 import { readError, type FlowsClientOptions } from './client';
 import { apiOrigin } from '../utils/api-base';
+import type { DisputeAnswer, DisputeBody } from './dispute';
+import type { VisitChangeApi } from './visit';
 
 /** One level of a country's address (7.2). `picked` levels are chosen from a list. */
 export interface AddressProfileLevel {
@@ -82,7 +86,7 @@ export interface AddressRegionListing {
 }
 
 /** A consent purpose this SDK asks for (spec 20.1). */
-export type AddressConsentPurpose = 'address.claim' | 'address.check_in' | 'address.door_capture';
+export type AddressConsentPurpose = 'address.claim' | 'address.check_in' | 'address.door_capture' | 'address.agent_visit';
 
 /** One row of "What's collected and how to stop" (PR-4). */
 export interface CollectedItem {
@@ -109,6 +113,12 @@ export interface AddressRunClient {
   regions(query: { country: string; parent?: string | null; q?: string | null }): Promise<AddressRegionListing>;
   recordConsent(body: ConsentBody): Promise<void>;
   collected(): Promise<CollectedItem[]>;
+  /** "This is wrong" on a claim the run wrote (POST .../address/disputes, 201). */
+  openDispute(body: DisputeBody): Promise<DisputeAnswer>;
+  /** Change a booked visit's times (POST .../address/visits/{id}/availability). 409 visit_already_booked once the provider has it. */
+  changeVisit: VisitChangeApi['changeVisit'];
+  /** Cancel a booked visit (POST .../address/visits/{id}/cancel). */
+  cancelVisit: VisitChangeApi['cancelVisit'];
 }
 
 export function createAddressRunClient(opts: Pick<FlowsClientOptions, 'flowRunId' | 'sdkToken' | 'apiBaseUrl' | 'mode' | 'fetcher'>): AddressRunClient {
@@ -146,5 +156,8 @@ export function createAddressRunClient(opts: Pick<FlowsClientOptions, 'flowRunId
       const r = (await (await send('GET', url('/consents/collected'))).json()) as { purposes?: CollectedItem[] };
       return Array.isArray(r.purposes) ? r.purposes : [];
     },
+    openDispute: async (body) => (await send('POST', url('/disputes'), body)).json(),
+    changeVisit: async (id, availability) => (await send('POST', url(`/visits/${encodeURIComponent(id)}/availability`), { availability })).json(),
+    cancelVisit: async (id) => (await send('POST', url(`/visits/${encodeURIComponent(id)}/cancel`), {})).json(),
   };
 }

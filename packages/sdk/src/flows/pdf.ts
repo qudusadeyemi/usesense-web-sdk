@@ -33,6 +33,26 @@ async function loadPdfjs(): Promise<any> {
   return pdfjsPromise;
 }
 
+/**
+ * Whether a PDF of this document category is uploaded as the original file
+ * instead of its first page as a JPEG. A proof of address is not matched
+ * against a face or shown as an image only: the server reads the PDF's own
+ * file history (tamper check `file_history`, PA-19), which a re-rendered
+ * JPEG loses (haa-phase3-contract.md, proof of address). Identity documents
+ * stay raster.
+ */
+export function keepsPdfOriginal(documentCategory: string | undefined): boolean {
+  return documentCategory === 'proof_of_address';
+}
+
+/** How a picked file is sent: as it is, as the original PDF, or its first page as a JPEG. */
+export type DocumentUploadPlan = 'image' | 'original_pdf' | 'pdf_to_jpeg';
+
+export function documentUploadPlan(file: { type?: string; name?: string }, documentCategory: string | undefined): DocumentUploadPlan {
+  if (!isPdf(file)) return 'image';
+  return keepsPdfOriginal(documentCategory) ? 'original_pdf' : 'pdf_to_jpeg';
+}
+
 /** True if the picked file looks like a PDF (by MIME or extension). */
 export function isPdf(file: { type?: string; name?: string }): boolean {
   return file.type === 'application/pdf' || /\.pdf$/i.test(file.name ?? '');

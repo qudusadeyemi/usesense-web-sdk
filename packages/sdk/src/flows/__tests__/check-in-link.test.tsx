@@ -187,12 +187,20 @@ describe('the check-in opened from a link', () => {
     expect(onError.mock.calls[0][0]).toMatchObject({ code: 'token_invalid' });
   });
 
-  it('refuses a prompt with no window: only a window has a check-in route', async () => {
+  it('opens nothing for a claim prompt that does not say what it wants: the person picks (Phases 4 and 5)', async () => {
     const calls = fakeServer({ '/tokens/exchange': new Response(JSON.stringify({ token: 'adt_x', token_type: 'address', claim_id: 'cl_1' }), { status: 200 }) });
     window.history.replaceState(null, '', '/check-in?c=cl_1&code=xc_2');
     await act(async () => { root.render(<CheckInApp options={{ apiBaseUrl: 'https://api.example' }} onResult={() => {}} onError={() => {}} />); });
     await flush();
     expect(calls.map((c) => c.url)).toEqual(['https://api.example/v1/address/tokens/exchange']);
+    expect(host.textContent).toMatch(/What were you asked to do/);
+  });
+
+  it('refuses a window token without a window', async () => {
+    fakeServer({ '/tokens/exchange': new Response(JSON.stringify({ token: 'obs_x', token_type: 'observation' }), { status: 200 }) });
+    window.history.replaceState(null, '', '/check-in?code=xc_2');
+    await act(async () => { root.render(<CheckInApp options={{ apiBaseUrl: 'https://api.example' }} onResult={() => {}} onError={() => {}} />); });
+    await flush();
     expect(host.textContent).toMatch(/not for a check-in/);
   });
 
