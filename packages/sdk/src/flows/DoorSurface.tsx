@@ -27,6 +27,13 @@ import type { AddressRunClient } from './address-client';
 import { grantConsent, WhatsCollected } from './consent';
 import { txt, type FlowCopy } from './copy';
 import { PrimaryButton, SecondaryButton, useCopy, useTheme } from './ui';
+import { visionBlurredText, visionRefusal, visionRefusalText, visionSeenText, type VisionResult } from './vision';
+
+/** What storing one door photo answers: its id, and what the vision check saw when it is on. */
+export interface DoorUploadResult {
+  documentId: string;
+  vision?: VisionResult | null;
+}
 
 /** The camera seam (navigator.mediaDevices in a browser). */
 export interface DoorMedia {
@@ -40,6 +47,8 @@ interface Shot {
   status: 'uploading' | 'done' | 'failed';
   documentId?: string;
   burst?: Promise<CheckInBurst | null>;
+  /** What the vision check saw (DR-16), when it is on. */
+  vision?: VisionResult | null;
 }
 
 export function cameraErrorText(reason: string, d?: FlowCopy['door']): string {
@@ -60,8 +69,13 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
   /** The step's photo counts (doorPhotoLimits). */
   minPhotos?: number; maxPhotos?: number;
   api: Pick<AddressRunClient, 'recordConsent' | 'collected'> | null;
-  /** Store one photo (base64 JPEG); resolves to its document id. */
-  onUpload: (base64: string) => Promise<string>;
+  /**
+   * Store one photo (base64 JPEG); resolves to its document id, or to the id
+   * with the vision result. Rejects with the route's FlowError: a vision
+   * refusal (`not_checked:frontage_blur`, `interior_image`,
+   * `vision_unavailable`) is said in words and the photo is taken again.
+   */
+  onUpload: (base64: string) => Promise<string | DoorUploadResult>;
   onSubmit: (inputs: Record<string, unknown>) => void;
   media?: DoorMedia | null;
   env?: LocationEnv;
@@ -89,6 +103,8 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
   };
   const [accuracy, setAccuracy] = useState<number | null>(null);
   const [status, setStatus] = useState('');
+  // Why the vision check refused the last photo; cleared by the next one.
+  const [visionNotice, setVisionNotice] = useState<string | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const cancelsRef = useRef<(() => void)[]>([]);
@@ -221,16 +237,32 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
     const url = URL.createObjectURL(blob);
     updateShots((prev) => [...prev, { key, url, capturedAt, status: 'uploading', burst }]);
     setStatus(txt(d?.uploading, 'Adding your photo…'));
+    setVisionNotice(null);
     let documentId: string | null = null;
+    let vision: VisionResult | null = null;
+    let refused: ReturnType<typeof visionRefusal> = null;
     try {
       const b64 = await (toBase64 ?? blobToBase64)(blob);
-      documentId = (await onUpload(b64)) || null;
-    } catch {
+      const r = await onUpload(b64);
+      if (typeof r === 'string') documentId = r || null;
+      else { documentId = r.documentId || null; vision = r.vision ?? null; }
+    } catch (e) {
       documentId = null;
+      refused = visionRefusal(e);
     }
     // Gone while uploading: the unmount already dropped the local copies.
     if (!mountedRef.current) { try { URL.revokeObjectURL(url); } catch { /* already gone */ } return; }
-    updateShots((prev) => prev.map((s) => (s.key === key ? { ...s, status: documentId ? 'done' : 'failed', documentId: documentId ?? undefined } : s)));
+    if (refused) {
+      // Nothing was stored: the photo leaves the list and is taken again.
+      // The check being down is never a failure: no "continue without".
+      try { URL.revokeObjectURL(url); } catch { /* already gone */ }
+      updateShots((prev) => prev.filter((s) => s.key !== key));
+      setVisionNotice(visionRefusalText(refused, d));
+      setStatus('');
+      shutterRef.current?.focus();
+      return;
+    }
+    updateShots((prev) => prev.map((s) => (s.key === key ? { ...s, status: documentId ? 'done' : 'failed', documentId: documentId ?? undefined, vision } : s)));
     const count = shotsRef.current.findIndex((s) => s.key === key) + 1;
     setStatus(documentId
       ? txt(d?.photoCount, 'Photo {n} of up to {max} added.').replace('{n}', String(count)).replace('{max}', String(maxPhotos))
@@ -290,6 +322,7 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
       </div>
 
       {notice && <p role="alert" style={{ margin: 0, color: t.warning, fontFamily: t.fontBody, fontSize: 14 }}>{notice}</p>}
+      {visionNotice && <p role="alert" style={{ margin: 0, color: t.warning, fontFamily: t.fontBody, fontSize: 14 }}>{visionNotice}</p>}
 
       {phase === 'explain' && (
         <>
@@ -322,6 +355,14 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
                   </button>
                 </li>
               ))}
+            </ul>
+          )}
+          {shots.some((s) => s.vision) && (
+            <ul aria-label={txt(d?.sawTitle, 'What the check saw')} style={{ margin: 0, paddingLeft: 18, color: t.fg, fontFamily: t.fontBody, fontSize: 13 }}>
+              {shots.map((s, i) => {
+                const seen = [visionSeenText(s.vision, d), visionBlurredText(s.vision, d)].filter(Boolean).join(' ');
+                return seen ? <li key={s.key}>{txt(d?.photoAlt, 'Photo {n}').replace('{n}', String(i + 1))}: {seen}</li> : null;
+              })}
             </ul>
           )}
           {(() => {

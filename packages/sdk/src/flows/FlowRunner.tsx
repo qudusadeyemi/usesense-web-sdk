@@ -39,7 +39,8 @@ import { createAddressRunClient, type AddressRunClient } from './address-client'
 import type { AddressDraft } from './address';
 import { AddressSurface } from './AddressSurface';
 import { CheckInSurface } from './CheckInSurface';
-import { DoorSurface } from './DoorSurface';
+import { DoorSurface, type DoorUploadResult } from './DoorSurface';
+import { readVision, shopFrontRetakeText, visionBlurredText, visionRefusal, visionRefusalText, visionSeenText } from './vision';
 import { DOOR_DOCUMENT_TYPE, doorPhotoLimits } from './door';
 import { VisitBookedSurface, VisitSurface } from './VisitSurface';
 import { DisputeSurface } from './DisputeSurface';
@@ -137,7 +138,10 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
       locationDraftRef.current = null;
       addressDraftRef.current = null;
       visitDraftRef.current = null;
-      setStepNotice(null);
+      // DR-19: the last photo of a shop did not show the shop front. Nothing
+      // counted; the step asks again, with the reason on it.
+      const retake = next.door?.outcome === 'retake';
+      setStepNotice(retake ? { stepKey: next.flowRun.cursorStepId ?? '', text: shopFrontRetakeText(copyRef.current?.door) } : null);
       setView(next);
       setFieldErrors({});
     } catch (e) {
@@ -416,7 +420,7 @@ function RunnerBody({
             data, mimeType: 'image/jpeg', side: 'single', documentType: FRONTAGE_DOCUMENT_TYPE, captureMethod,
           });
           if (r.status === 'failed' || !r.document_id) throw new FlowError('unknown', r.message ?? 'The photo was not stored');
-          return r.document_id;
+          return { documentId: r.document_id, vision: readVision(r.vision) };
         }}
         // A door photo: stored on its own, like the frontage photo, as each
         // shutter is pressed. The step advances once with the stored ids.
@@ -425,7 +429,7 @@ function RunnerBody({
             data, mimeType: 'image/jpeg', side: 'single', documentType: DOOR_DOCUMENT_TYPE, captureMethod: 'camera',
           });
           if (r.status === 'failed' || !r.document_id) throw new FlowError('unknown', r.message ?? 'The photo was not stored');
-          return r.document_id;
+          return { documentId: r.document_id, vision: readVision(r.vision) };
         }}
         onCancel={() => void clientRef.current.cancel().then(setView).catch(fail)}
         onStartFace={async (toolId, checkInBurst) => {
@@ -513,9 +517,9 @@ interface SurfaceProps {
   /** The run-scoped address routes. */
   addressApi: AddressRunClient;
   /** Store a location step's frontage photo (base64 JPEG); resolves to its document id. */
-  onUploadFrontage: (base64: string, captureMethod: 'camera' | 'upload') => Promise<string>;
-  /** Store one door photo (base64 JPEG, from the live camera); resolves to its document id. */
-  onUploadDoor: (base64: string) => Promise<string>;
+  onUploadFrontage: (base64: string, captureMethod: 'camera' | 'upload') => Promise<string | DoorUploadResult>;
+  /** Store one door photo (base64 JPEG, from the live camera); resolves to its document id and the vision result. */
+  onUploadDoor: (base64: string) => Promise<DoorUploadResult>;
   /** Start a face capture; with a burst, it is a check-in's selfie. */
   onStartFace: (toolId?: string, checkInBurst?: CheckInBurst) => void;
   onSubmitForm: (values: Record<string, unknown>) => void;
@@ -730,7 +734,7 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, d
   draft?: LocationDraft;
   onDraft?: (draft: LocationDraft) => void;
   /** Store the photo (base64 JPEG) and resolve to its document id. Without it no photo is offered. */
-  onUploadFrontage?: (base64: string, captureMethod: 'camera' | 'upload') => Promise<string>;
+  onUploadFrontage?: (base64: string, captureMethod: 'camera' | 'upload') => Promise<string | DoorUploadResult>;
   preparePhoto?: (file: Blob) => Promise<string>;
   env?: LocationEnv;
 }) {
@@ -778,6 +782,11 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, d
   const offerFrontage = action.requireFrontagePhoto === true && onUploadFrontage !== undefined;
   const [frontageStatus, setFrontageStatus] = useState<FrontageStatus>(draft?.frontageDocumentId ? 'done' : 'idle');
   const [frontageAsked, setFrontageAsked] = useState(draft?.frontageAsked === true);
+  // The vision check's line for the photo: what it saw, or why it refused it.
+  const [frontageNote, setFrontageNote] = useState<string | null>(null);
+  const visionCopy = useCopy();
+  const copyRef = useRef(visionCopy);
+  copyRef.current = visionCopy;
   const frontageAskedRef = useRef(frontageAsked);
   const frontageIdRef = useRef<string | null>(draft?.frontageDocumentId ?? null);
   // Resolves to the document id, or null when the photo could not be stored.
@@ -810,11 +819,20 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, d
     });
     frontageIdRef.current = null;
     setFrontageStatus('uploading');
+    setFrontageNote(null);
+    // What the vision check said about this photo: what it saw, or why it refused it.
+    let note: string | null = null;
     const upload: Promise<string | null> = (async () => {
       try {
         const base64 = await (preparePhoto ?? prepareFrontagePhoto)(file);
-        return (await onUploadFrontage(base64, captureMethod)) || null;
-      } catch {
+        const r = await onUploadFrontage(base64, captureMethod);
+        if (typeof r === 'string') return r || null;
+        note = [visionSeenText(r.vision, copyRef.current?.door), visionBlurredText(r.vision, copyRef.current?.door)].filter(Boolean).join(' ') || null;
+        return r.documentId || null;
+      } catch (e) {
+        // A refusal of the vision check is said in words; the photo can be taken again.
+        const refused = visionRefusal(e);
+        note = refused ? visionRefusalText(refused, copyRef.current?.door) : null;
         return null;
       }
     })();
@@ -824,6 +842,7 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, d
       frontageUploadRef.current = null;
       frontageIdRef.current = id;
       setFrontageStatus(id ? 'done' : 'failed');
+      setFrontageNote(note);
     });
   };
 
@@ -955,6 +974,7 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, d
       onSkip={() => void submit(false)}
       frontage={offerFrontage ? {
         status: frontageStatus,
+        note: frontageNote,
         asked: frontageAsked,
         buttonRef: frontageButtonRef,
         onOpen: () => { pickerOpenedAtRef.current = Date.now(); },
@@ -1002,6 +1022,8 @@ export function LocationView({ state, accuracyM, hasFix, color, busy, headingRef
   /** The frontage photo row. Omitted when the step does not ask for a photo. */
   frontage?: {
     status: FrontageStatus;
+    /** The vision check's line: what it saw (done), or the retake reason (failed). */
+    note?: string | null;
     /** Continue has asked for the photo: the hint stands out. */
     asked?: boolean;
     buttonRef?: React.Ref<HTMLButtonElement>;
@@ -1095,8 +1117,8 @@ export function LocationView({ state, accuracyM, hasFix, color, busy, headingRef
         // Held while a photo uploads (one at a time) and while submitting.
         const held = busy || frontage.status === 'uploading';
         const line = frontage.status === 'uploading' ? { text: txt(copy?.location?.frontageUploading, 'Adding your photo…'), tone: t.muted }
-          : frontage.status === 'done' ? { text: txt(copy?.location?.frontageDone, 'Photo added.'), tone: t.success }
-          : frontage.status === 'failed' ? { text: txt(copy?.location?.frontageFailed, 'That photo did not upload. You can try again, or continue without it.'), tone: t.warning }
+          : frontage.status === 'done' ? { text: [txt(copy?.location?.frontageDone, 'Photo added.'), frontage.note].filter(Boolean).join(' '), tone: t.success }
+          : frontage.status === 'failed' ? { text: frontage.note || txt(copy?.location?.frontageFailed, 'That photo did not upload. You can try again, or continue without it.'), tone: t.warning }
           : null;
         return (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>

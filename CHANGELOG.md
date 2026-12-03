@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Address vision check on door and frontage photos.** Upload answers'
+  `vision` object is read (`VisionResult`). A photo refused because it could
+  not be checked (422 `not_checked:frontage_blur`) or was taken indoors
+  (422 `interior_image`) is said in words and taken again; nothing was
+  stored. The check being down (503 `vision_unavailable`) asks the person to
+  try again shortly and never fails the step. Door outcome `retake` brings
+  the step back with the shop front reason (DR-19). Each photo lists what
+  the check saw (DR-16), and says faces and number plates were blurred only
+  when `vision.blurred` is true.
 - **Agent visit screens (`agent_visit_v1`, Human at Address 12.2; not
   `visit_v1`, which stays the Phase 2 visit-monitoring capability).** The runner
   renders the `visit` capture kind: when the person is usually at the address

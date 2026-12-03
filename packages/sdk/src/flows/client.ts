@@ -51,6 +51,11 @@ export interface UploadDocumentResponse {
    *  wrong ('too_large', 'incomplete'): only the server knows the limit that
    *  was exceeded, or that the bytes arrived cut short. */
   message?: string;
+  /**
+   * The address vision check's result for a frontage or door photo, when the
+   * check is on (haa-vision-contract.md section 4). Read with readVision.
+   */
+  vision?: unknown;
 }
 
 export interface FlowsClient {

@@ -100,7 +100,7 @@ export type {
   FormField, FormFieldError, FormFieldType,
   InfoAction, InfoBullet, InfoBulletIcon, InfoCta, InfoSecondaryCta,
   PendingAction, RunFlowOptions, AppearanceCapture,
-  CheckInLinkOptions, CheckInLinkResult, SubjectAddress, VisitBand, VisitConfig,
+  CheckInLinkOptions, CheckInLinkResult, SubjectAddress, VisitBand, VisitConfig, VisionResult, VisionClass,
 } from './flows';
 
 // ── Silent device check (Your KYC) ──────────────────────────────────────
