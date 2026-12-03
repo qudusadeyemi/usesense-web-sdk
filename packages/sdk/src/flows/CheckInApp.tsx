@@ -24,7 +24,7 @@ import { useEffect, useRef, useState } from 'react';
 import { PrimerFrame } from '../components/FacePrimer';
 import { VerificationCaptureEngine } from '../components/VerificationCaptureEngine';
 import type { CaptureSessionData, Environment } from '../types';
-import { createAddressTokenClient, newWebBinding, takePromptLink, windowTokenFrom, type BillHomeAnswer, type AddressToken, type AddressTokenClient, type PromptLink } from './address-token';
+import { createAddressTokenClient, newWebBinding, takePromptLink, windowTokenFrom, type BillHomeAnswer, type LinkVisit, type LinkVisitBooking, type AddressToken, type AddressTokenClient, type PromptLink } from './address-token';
 import { CheckInSurface } from './CheckInSurface';
 import { buildCheckInBody, checkInOutcomeCopy, type CheckInBurst } from './check-in';
 import { mergeCopy, txt, type FlowCopy } from './copy';
@@ -35,6 +35,8 @@ import { linkIntent, type LinkStep } from './link-intent';
 import { AddressSurface, type AddressApi } from './AddressSurface';
 import { DisputeSurface } from './DisputeSurface';
 import { ClaimDocumentSurface } from './ClaimDocumentSurface';
+import { VisitBookedSurface, VisitSurface } from './VisitSurface';
+import { VISIT_CONSENT_SCREEN, VISIT_TEXT_VERSION, nextWorkingDays, type VisitChangeApi, type VisitDraft } from './visit';
 import { ADDRESS_CONSENT_SCREEN, ADDRESS_TEXT_VERSION, consentLocale } from './address';
 import type { ConsentBody } from './address-client';
 import type { DisputeResult } from './dispute';
@@ -115,6 +117,8 @@ type Phase =
   | { kind: 'recapture'; errors: Record<string, string> }
   | { kind: 'document' }
   | { kind: 'which_is_right'; notice?: string }
+  | { kind: 'visit'; errors: Record<string, string>; needsPhone: boolean; notice?: string }
+  | { kind: 'visit_booked'; visit: LinkVisit }
   | { kind: 'message'; title: string; body: string; result: CheckInLinkResult }
   | { kind: 'failed'; error: FlowError };
 
@@ -139,6 +143,11 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
   const addressTokenRef = useRef<AddressToken | null>(null);
   // The address.claim grant given on the recapture's confirm screen, sent with the recapture.
   const recaptureConsentRef = useRef<ConsentBody | null>(null);
+  // The address.agent_visit grant from the visit screen, and the booking's Idempotency-Key per answer.
+  const visitConsentRef = useRef<ConsentBody | null>(null);
+  const visitKeyRef = useRef<{ answer: string; key: string } | null>(null);
+  // What the visit screen held, so a refused answer comes back with it (memory only).
+  const visitDraftRef = useRef<VisitDraft | null>(null);
   const startedRef = useRef(false);
   // The exchange's binding for this page, in memory beside the token.
   const bindingRef = useRef<string>(newWebBinding());
@@ -167,7 +176,7 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
         setWhose({ address: t.subjectAddress ?? null, operator: t.operatorName ?? null });
         // What was asked: the exchange's answer first, else the link's `k=`.
         const asked = t.requested ?? (link.requestedKind ? { kind: link.requestedKind } : null);
-        void follow(linkIntent(tokenRef.current, link.action, options.step, asked));
+        void follow(linkIntent(tokenRef.current, link.action, options.step, asked, link.visitId));
       },
       (e) => setPhase({ kind: 'failed', error: e instanceof FlowError ? e : new FlowError('unknown', String(e)) }),
     );
@@ -221,19 +230,12 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
           result: { received: false, messageKey: 'request.closed', kind: 'answer' },
         });
         return;
-      case 'agent_visit': {
-        // No route books a visit from a link: the operator arranges it with
-        // the person's times and consent (POST /v1/address/visits).
-        const op = whoseOperator(token) ?? options.displayName;
-        setPhase({
-          kind: 'message',
-          title: txt(copy?.link?.visitByOperator, 'A visit will be arranged'),
-          body: txt(copy?.link?.visitByOperatorBody, '{operator} will contact you to agree the times. The agent will carry ID and will never ask for money, a PIN or a code.')
-            .replace('{operator}', op || 'The company that asked you to verify'),
-          result: { received: true, messageKey: 'agent_visit.by_operator', kind: 'answer' },
-        });
+      case 'agent_visit':
+        setPhase({ kind: 'visit', errors: {}, needsPhone: false });
         return;
-      }
+      case 'visit_booked':
+        await showCurrentVisit();
+        return;
       case 'move_answer': {
         setPhase({ kind: 'submitting' });
         try {
@@ -252,6 +254,85 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
         });
         return;
       }
+    }
+  };
+
+  const nothingNeeded = () => setPhase({
+    kind: 'message',
+    title: txt(copy?.link?.nothingNeeded, 'Nothing more is needed'),
+    body: txt(copy?.link?.nothingNeededBody, 'This request is already closed. You do not need to do anything.'),
+    result: { received: false, messageKey: 'request.closed', kind: 'answer' },
+  });
+
+  /** The booked screen, from the claim's current visit; a finished one is said in words. */
+  const showCurrentVisit = async () => {
+    const token = addressTokenRef.current ?? tokenRef.current;
+    if (!token) return;
+    setPhase({ kind: 'submitting' });
+    try {
+      const v = await clientRef.current.currentVisit(token);
+      if (v.status === 'cancelled') {
+        setPhase({
+          kind: 'message', title: txt(copy?.visit?.cancelledTitle, 'Your visit was cancelled'),
+          body: txt(copy?.visit?.cancelledBody, 'The agent will not come. You do not need to do anything else now.'),
+          result: { received: true, messageKey: 'agent_visit.cancelled', kind: 'answer' },
+        });
+        return;
+      }
+      if (['completed', 'declined', 'failed'].includes(v.status)) { nothingNeeded(); return; }
+      setPhase({ kind: 'visit_booked', visit: v });
+    } catch (e) {
+      if (e instanceof FlowError && e.serverCode === 'not_found') { nothingNeeded(); return; }
+      failWith(e);
+    }
+  };
+
+  /** Book the asked-for visit (POST /v1/address/claims/{id}/visits). */
+  const bookVisit = async (inputs: Record<string, unknown>) => {
+    const token = addressTokenRef.current ?? tokenRef.current;
+    if (!token) return;
+    const g = visitConsentRef.current;
+    const body: LinkVisitBooking = {
+      availability: { days: (inputs.visit_days as string[]) ?? [], band: String(inputs.visit_band ?? '') },
+      ...(typeof inputs.visit_phone === 'string' ? { contact_phone: inputs.visit_phone } : {}),
+      ...(typeof inputs.visit_directions === 'string' ? { directions: inputs.visit_directions } : {}),
+      consent: {
+        purpose: 'address.agent_visit',
+        text_version: g?.text_version ?? VISIT_TEXT_VERSION,
+        locale: g?.locale ?? consentLocale(),
+        screen_id: g?.screen_id ?? VISIT_CONSENT_SCREEN,
+      },
+    };
+    // One key per answer: the same answer sent again (a retry) reuses it.
+    const answer = JSON.stringify({ a: body.availability, p: body.contact_phone ?? null, d: body.directions ?? null });
+    if (!visitKeyRef.current || visitKeyRef.current.answer !== answer) visitKeyRef.current = { answer, key: newWebBinding().replace(/^web_/, 'visit_') };
+    const needsPhone = phase.kind === 'visit' && phase.needsPhone;
+    setPhase({ kind: 'submitting' });
+    try {
+      const v = await clientRef.current.bookVisit(token, body, visitKeyRef.current.key);
+      setPhase({ kind: 'visit_booked', visit: v });
+    } catch (e) {
+      const err = e instanceof FlowError ? e : new FlowError('unknown', String(e));
+      const field = err.field;
+      if (err.serverCode === 'visit_not_requested') { nothingNeeded(); return; }
+      // A visit of the claim is already open: show that one.
+      if (err.serverCode === 'conflict') { await showCurrentVisit(); return; }
+      if (err.status === 400 && (field === 'contact_phone' || /contact_phone|phone/i.test(err.message))) {
+        setPhase({ kind: 'visit', needsPhone: true, errors: { visit_phone: txt(copy?.visit?.badPhone, 'Enter a phone number the agent can call, with only digits and an optional +.') } });
+        return;
+      }
+      if (err.status === 400 && (field === 'availability' || /availability/i.test(err.message))) {
+        setPhase({ kind: 'visit', needsPhone, errors: { visit_days: err.message } });
+        return;
+      }
+      // Nothing known to be booked (the network, or the server unavailable):
+      // back to the screen with the answer kept; the same answer sent again
+      // carries the same Idempotency-Key, so it books at most once.
+      if (err.code === 'network_unavailable' || err.code === 'provider_unavailable') {
+        setPhase({ kind: 'visit', needsPhone, errors: {}, notice: stepRefusedText(err, copy) });
+        return;
+      }
+      failWith(err);
     }
   };
 
@@ -473,6 +554,39 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
         <SecondaryButton onClick={() => void answer('both_mine')}>{txt(l?.billHomeBoth, 'Both are mine')}</SecondaryButton>
       </ResultFocus>
     );
+  } else if (phase.kind === 'visit') {
+    body = (
+      <VisitSurface
+        key={phase.needsPhone ? 'phone' : 'plain'}
+        action={{ kind: 'capture', capture: 'visit', toolId: 'residency_agent_visit', visitConfig: { days: nextWorkingDays(), choice: false, needs_phone: phase.needsPhone, expect: { working_days: 2, description: null } } }}
+        color={theme.primary}
+        busy={false}
+        serverErrors={phase.errors}
+        notice={phase.notice}
+        // No consent route for a claim token: the grant goes with the booking.
+        api={{ recordConsent: async (b) => { visitConsentRef.current = b; } }}
+        draft={visitDraftRef.current ?? undefined}
+        onDraft={(d) => { visitDraftRef.current = d; }}
+        onSubmit={(inputs) => void bookVisit(inputs)}
+      />
+    );
+  } else if (phase.kind === 'visit_booked') {
+    const token = addressTokenRef.current ?? tokenRef.current!;
+    const v = phase.visit;
+    body = (
+      <VisitBookedSurface
+        wait={{ status: v.status, visitId: v.visit_id, awaitingApproval: v.status === 'awaiting_authorisation' }}
+        allowChange={v.can_change === true}
+        color={theme.primary}
+        busy={false}
+        onCheckAgain={() => void showCurrentVisit()}
+        changeApi={{
+          changeVisit: (id, a) => clientRef.current.changeVisit(token, id, a) as unknown as ReturnType<VisitChangeApi['changeVisit']>,
+          cancelVisit: (id) => clientRef.current.cancelVisit(token, id) as unknown as ReturnType<VisitChangeApi['cancelVisit']>,
+        }}
+        onDone={() => onResult({ received: true, messageKey: 'agent_visit.booked', kind: 'answer' })}
+      />
+    );
   } else if (phase.kind === 'message') {
     const m = phase;
     body = (
@@ -541,7 +655,3 @@ export function sessionEnvironment(v: unknown): Environment | undefined {
   return v === 'sandbox' || v === 'production' ? v : undefined;
 }
 
-/** The operator's name the exchange gave, when it gave one. */
-function whoseOperator(t: AddressToken): string | null {
-  return typeof t.operatorName === 'string' && t.operatorName.trim() ? t.operatorName.trim() : null;
-}

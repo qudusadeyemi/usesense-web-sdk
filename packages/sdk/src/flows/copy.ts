@@ -121,7 +121,7 @@ export interface FlowCopy {
     consent?: string; book?: string; back?: string;
     bookedTitle?: string; bookedBody?: string; bring?: string; arrangingTitle?: string; arrangingBody?: string; checkAgain?: string;
     change?: string; cancel?: string; changeTitle?: string; saveTimes?: string; keep?: string; changed?: string; alreadyBooked?: string;
-    cancelTitle?: string; cancelBody?: string; cancelConfirm?: string;
+    cancelTitle?: string; cancelBody?: string; cancelConfirm?: string; cancelledTitle?: string; cancelledBody?: string;
   };
 
   /**
@@ -147,7 +147,7 @@ export interface FlowCopy {
     chooseTitle?: string; chooseSubtitle?: string; chooseCheckIn?: string; chooseRecapture?: string; chooseDispute?: string;
     answered?: string; answeredBody?: string; recaptureTitle?: string; recaptureSaved?: string; recaptureSavedBody?: string;
     notRequested?: string; recaptureLimit?: string; addressGone?: string;
-    nothingNeeded?: string; nothingNeededBody?: string; visitByOperator?: string; visitByOperatorBody?: string;
+    nothingNeeded?: string; nothingNeededBody?: string;
     documentTitle?: string; documentSubtitle?: string; documentWhose?: string; documentWhoseUnset?: string; documentConsent?: string;
     documentChoose?: string; documentWrongType?: string; documentTooLarge?: string; documentRetake?: string; documentTooMany?: string;
     documentReceived?: string; documentReceivedBody?: string;

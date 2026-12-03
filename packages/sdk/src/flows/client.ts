@@ -122,7 +122,7 @@ export interface FlowsClientOptions {
  * taxonomy. Anything we cannot recognise becomes FlowError('unknown', …).
  */
 export async function readError(res: Response): Promise<FlowError> {
-  let body: { error?: string; code?: string; details?: { errors?: { field_key: string; message: string }[] } } = {};
+  let body: { error?: string; code?: string; field?: string; details?: { errors?: { field_key: string; message: string }[] } } = {};
   try { body = await res.json(); } catch { /* non-JSON body */ }
   const code = body.code ?? '';
   const message = body.error ?? `Request failed with status ${res.status}`;
@@ -133,7 +133,7 @@ export async function readError(res: Response): Promise<FlowError> {
   // each offending field inline instead of failing the whole run.
   if (code === 'invalid_input') return new FlowError('invalid_input', message, code, body.details, st);
   if (st >= 500 || code === 'provider_unavailable' || code === 'internal') return new FlowError('provider_unavailable', message, code, undefined, st);
-  return new FlowError('unknown', message, code, undefined, st);
+  return new FlowError('unknown', message, code, undefined, st, typeof body.field === 'string' ? body.field : undefined);
 }
 
 export function createFlowsClient(opts: FlowsClientOptions): FlowsClient {

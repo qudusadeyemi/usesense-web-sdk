@@ -37,8 +37,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answer (else `k=` in the link): a check-in, re-entering the address, a
   proof-of-address upload (multipart, original bytes, with the
   `address.document` consent), or the "Which is right?" bill-and-home
-  answer. A request that is no longer open says nothing more is needed. An
-  agent visit asked from a link says the operator will arrange it.
+  answer. A request that is no longer open says nothing more is needed.
+- **Agent visits from a link.** An open `agent_visit` request shows the
+  visit screens and books on the claim (`POST /v1/address/claims/{id}/visits`)
+  with the `address.agent_visit` consent and one `Idempotency-Key` per
+  answer, so a retried answer books once. A request that already has a
+  visit, or a visit prompt (`v=`), opens the booked screen from the claim's
+  current visit, with Change (only while `can_change`) or cancel on the
+  claim's routes. 409 `visit_not_requested` says nothing more is needed.
+- `FlowError.field`: the field a 400 names, when the server names one.
 - **Change or cancel a booked visit** from the booked screen, on the run's
   route (or the claim's from a link). Changing stops once the provider has
   the visit (409 `visit_already_booked`); cancelling stays on offer.

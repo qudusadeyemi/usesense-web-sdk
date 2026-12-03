@@ -45,12 +45,16 @@ describe('what a link asks for', () => {
     expect(linkIntent(addr, 'open_result', undefined, { kind: 'document', state: null })).toEqual({ kind: 'document' });
     expect(linkIntent(addr, 'requested_step', undefined, { kind: 'which_is_right', state: 'open' })).toEqual({ kind: 'which_is_right' });
     expect(linkIntent(addr, 'requested_step', undefined, { kind: 'agent_visit', state: 'open' })).toEqual({ kind: 'agent_visit' });
+    expect(linkIntent(addr, 'requested_step', undefined, { kind: 'agent_visit', state: 'open', visit_id: 'v_1' })).toEqual({ kind: 'visit_booked', visitId: 'v_1' });
+    expect(linkIntent(addr, 'view_details', undefined, null, 'v_2')).toEqual({ kind: 'visit_booked', visitId: 'v_2' });
+    expect(linkIntent(addr, 'requested_step', undefined, { kind: 'agent_visit', state: 'lapsed' }, 'v_2')).toEqual({ kind: 'nothing_needed' });
     for (const state of ['fulfilled', 'lapsed', 'cancelled']) expect(linkIntent(addr, 'requested_step', undefined, { kind: 'document', state })).toEqual({ kind: 'nothing_needed' });
     // An unknown kind falls back to the picker.
     expect(linkIntent(addr, 'requested_step', undefined, { kind: 'future' }).kind).toBe('choose');
   });
   it('reads k= and r= from the link', () => {
     expect(parsePromptLink('acme://prompt?n=1&a=requested_step&c=cl_1&code=xc&k=document&r=req_1')).toMatchObject({ requestedKind: 'document', requestId: 'req_1' });
+    expect(parsePromptLink('acme://prompt?n=1&a=view_details&c=cl_1&code=xc&v=v_9').visitId).toBe('v_9');
   });
   it('turns a claim route\'s setup answer into the window\'s token', () => {
     const from = { token: ADT, tokenType: 'address', expiresAt: null, windowId: null, claimId: 'cl_1', operatorName: 'Kolomoni' };
@@ -129,6 +133,21 @@ describe('the claim routes added for Phases 3 to 5', () => {
       'https://api.example/v1/address/claims/cl_1/visits/v_1/cancel',
     ]);
     expect(JSON.parse((fetcher.mock.calls[2] as unknown as [string, RequestInit])[1].body as string)).toEqual({ availability: { days: ['2026-12-07'], band: 'morning' } });
+  });
+  it('books a visit with the Idempotency-Key header and reads the current visit', async () => {
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ visit_id: 'v_1', status: 'requested', can_change: true }), { status: 201 }));
+    const c = createAddressTokenClient({ apiBaseUrl: 'https://api.example', fetcher: fetcher as unknown as typeof fetch });
+    const t = { token: ADT, tokenType: 'address', expiresAt: null, windowId: null, claimId: 'cl_1' };
+    const body = { availability: { days: ['2026-12-07'], band: 'morning' }, consent: { purpose: 'address.agent_visit' as const, text_version: 'visit_consent_v1', locale: 'en', screen_id: 'visit.availability' } };
+    await c.bookVisit(t, body, 'visit_k1');
+    await c.currentVisit(t);
+    const [u0, i0] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
+    expect(u0).toBe('https://api.example/v1/address/claims/cl_1/visits');
+    expect((i0.headers as Record<string, string>)['idempotency-key']).toBe('visit_k1');
+    expect(JSON.parse(i0.body as string)).toEqual(body);
+    const [u1, i1] = fetcher.mock.calls[1] as unknown as [string, RequestInit];
+    expect(u1).toBe('https://api.example/v1/address/claims/cl_1/visits/current');
+    expect(i1.method).toBe('GET');
   });
   it('accepts JPEG, PNG and PDF only', () => {
     expect(claimDocumentType({ type: 'application/pdf' })).toBe('application/pdf');
@@ -383,10 +402,154 @@ describe('claim links in the browser', () => {
     expect(calls.length).toBe(1);
   });
 
-  it('a request for an agent visit says the operator will arrange it', async () => {
+  const check = (text: string) => act(async () => {
+    [...host.querySelectorAll('label')].find((x) => x.textContent?.includes(text))!.querySelector('input')!.click();
+  });
+  const bookingCalls = () => calls.filter((c) => c.url === '/v1/address/claims/cl_1/visits');
+
+  it('an agent visit request shows the visit screens and books on the claim, consent and one key per answer', async () => {
+    const keys: string[] = [];
+    let n = 0;
+    serve('/p?n=nt_12&a=requested_step&c=cl_1&code=xc_12', exchangeWith({ kind: 'agent_visit', request_id: 'r1', state: 'open', visit_id: null }));
+    const realFetch = globalThis.fetch as unknown as (u: string, i: RequestInit) => Promise<Response>;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/claims/cl_1/visits')) {
+        keys.push((init.headers as Record<string, string>)['idempotency-key']);
+        calls.push({ url: url.replace('https://api.example', ''), auth: (init.headers as Record<string, string>).authorization, body: JSON.parse(init.body as string) });
+        // The first try fails on the network; the retry of the same answer must reuse the key.
+        if (n++ === 0) throw new TypeError('Failed to fetch');
+        return new Response(JSON.stringify({ visit_id: 'v_1', status: 'awaiting_authorisation', can_change: true }), { status: 201 });
+      }
+      return realFetch(url, init);
+    }));
+    const onResult = vi.fn();
+    await act(async () => { root.render(<CheckInApp options={{ apiBaseUrl: 'https://api.example' }} onResult={onResult} onError={() => {}} />); });
+    await flush();
+    expect(host.querySelector('h1')?.textContent).toMatch(/When are you usually at your/);
+    await check('Morning');
+    await act(async () => { (host.querySelector('input[type="checkbox"]') as HTMLInputElement).click(); });
+    await click('Continue');
+    await click('Book the visit');
+    await flush();
+    // The network failed: the person is told, nothing booked.
+    expect(bookingCalls()).toHaveLength(1);
+    const first = bookingCalls()[0].body!;
+    expect(first).toMatchObject({ availability: { band: 'morning' }, consent: { purpose: 'address.agent_visit', text_version: 'visit_consent_v1', screen_id: 'visit.availability' } });
+    expect((first.availability as { days: string[] }).days).toHaveLength(1);
+    expect(first).not.toHaveProperty('contact_phone');
+    expect(bookingCalls()[0].auth).toBe(`Bearer ${ADT}`);
+    expect(keys[0]).toMatch(/^visit_[0-9a-f]+$/);
+    expect(host.textContent).toMatch(/did not go through/);
+    // Back on the screen with the answer kept: the same answer again reuses the key.
+    await click('Continue');
+    await click('Book the visit');
+    await flush();
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+    expect(host.querySelector('h1')?.textContent).toBe('We are arranging your visit');
+    await click('Done');
+    expect(onResult).toHaveBeenCalledWith({ received: true, messageKey: 'agent_visit.booked', kind: 'answer' });
+  });
+
+  it('makes a new Idempotency-Key when the answer changes', async () => {
+    const keys: string[] = [];
     serve('/p?n=nt_12&a=requested_step&c=cl_1&code=xc_12', exchangeWith({ kind: 'agent_visit', request_id: 'r1', state: 'open' }));
+    const realFetch = globalThis.fetch as unknown as (u: string, i: RequestInit) => Promise<Response>;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/claims/cl_1/visits')) { keys.push((init.headers as Record<string, string>)['idempotency-key']); throw new TypeError('Failed to fetch'); }
+      return realFetch(url, init);
+    }));
     await act(async () => { root.render(<CheckInApp options={{ apiBaseUrl: 'https://api.example' }} onResult={() => {}} onError={() => {}} />); });
     await flush();
-    expect(host.textContent).toMatch(/Kolomoni will contact you/);
+    await check('Morning');
+    await act(async () => { (host.querySelector('input[type="checkbox"]') as HTMLInputElement).click(); });
+    await click('Continue');
+    await click('Book the visit');
+    await flush();
+    await check('Evening');
+    await click('Continue');
+    await click('Book the visit');
+    await flush();
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).not.toBe(keys[0]);
+  });
+
+  it('asks for a phone number when the server holds none (400 contact_phone), keeping the times', async () => {
+    serve('/p?n=nt_12&a=requested_step&c=cl_1&code=xc_12', {
+      ...exchangeWith({ kind: 'agent_visit', request_id: 'r1', state: 'open' }),
+      '/claims/cl_1/visits': new Response(JSON.stringify({ error: 'Give a phone number', code: 'invalid_request', field: 'contact_phone' }), { status: 400 }),
+    });
+    await act(async () => { root.render(<CheckInApp options={{ apiBaseUrl: 'https://api.example' }} onResult={() => {}} onError={() => {}} />); });
+    await flush();
+    await check('Evening');
+    await act(async () => { (host.querySelector('input[type="checkbox"]') as HTMLInputElement).click(); });
+    await click('Continue');
+    await click('Book the visit');
+    await flush();
+    // 400 on contact_phone: the screen comes back asking for a number, with the times kept.
+    const tel = host.querySelector('input[type="tel"]') as HTMLInputElement;
+    expect(tel).not.toBeNull();
+    expect((host.querySelector('input[type="radio"]:checked') as HTMLInputElement | null)?.value).toBe('evening');
+    expect(host.textContent).toMatch(/phone number the agent can call/i);
+  });
+
+  it('says nothing more is needed on 409 visit_not_requested', async () => {
+    serve('/p?n=nt_13&a=requested_step&c=cl_1&code=xc_13', {
+      ...exchangeWith({ kind: 'agent_visit', request_id: 'r1', state: 'open' }),
+      '/claims/cl_1/visits': new Response(JSON.stringify({ error: 'x', code: 'visit_not_requested' }), { status: 409 }),
+    });
+    await act(async () => { root.render(<CheckInApp options={{ apiBaseUrl: 'https://api.example' }} onResult={() => {}} onError={() => {}} />); });
+    await flush();
+    await check('Afternoon');
+    await act(async () => { (host.querySelector('input[type="checkbox"]') as HTMLInputElement).click(); });
+    await click('Continue');
+    await click('Book the visit');
+    await flush();
+    expect(host.textContent).toMatch(/Nothing more is needed/);
+  });
+
+  it('opens the booked screen from the current visit when one exists, with change only when can_change', async () => {
+    serve('/p?n=nt_14&a=requested_step&c=cl_1&code=xc_14', {
+      ...exchangeWith({ kind: 'agent_visit', request_id: 'r1', state: 'open', visit_id: 'v_1', visit_status: 'requested' }),
+      '/claims/cl_1/visits/current': new Response(JSON.stringify({ visit_id: 'v_1', status: 'requested', availability: { days: ['2026-12-07'], band: 'morning' }, can_change: false })),
+      '/claims/cl_1/visits/v_1/cancel': new Response(JSON.stringify({ visit_id: 'v_1', status: 'cancelled' })),
+    });
+    await act(async () => { root.render(<CheckInApp options={{ apiBaseUrl: 'https://api.example' }} onResult={() => {}} onError={() => {}} />); });
+    await flush();
+    expect(calls[1]).toMatchObject({ url: '/v1/address/claims/cl_1/visits/current', auth: `Bearer ${ADT}` });
+    expect(host.querySelector('h1')?.textContent).toBe('Your visit is booked');
+    expect(host.textContent).not.toMatch(/Change the times/);
+    await click('Cancel the visit');
+    await click('Yes, cancel the visit');
+    await flush();
+    expect(calls.some((c) => c.url === '/v1/address/claims/cl_1/visits/v_1/cancel')).toBe(true);
+  });
+
+  it('a visit prompt with v= opens the booked screen, and offers change when can_change', async () => {
+    serve('/p?n=nt_15&a=view_details&c=cl_1&v=v_1&code=xc_15', {
+      ...exchangeWith(null),
+      '/claims/cl_1/visits/current': new Response(JSON.stringify({ visit_id: 'v_1', status: 'awaiting_authorisation', can_change: true })),
+      '/claims/cl_1/visits/v_1/availability': new Response(JSON.stringify({ visit_id: 'v_1', status: 'awaiting_authorisation' })),
+    });
+    await act(async () => { root.render(<CheckInApp options={{ apiBaseUrl: 'https://api.example' }} onResult={() => {}} onError={() => {}} />); });
+    await flush();
+    expect(host.querySelector('h1')?.textContent).toBe('We are arranging your visit');
+    await click('Change the times');
+    await act(async () => { (host.querySelector('input[type="checkbox"]') as HTMLInputElement).click(); });
+    await check('Morning');
+    await click('Save the new times');
+    await flush();
+    expect(calls.at(-1)).toMatchObject({ url: '/v1/address/claims/cl_1/visits/v_1/availability', body: { availability: { band: 'morning' } } });
+    expect(host.textContent).toMatch(/Your times were changed/);
+  });
+
+  it('a visit already done or none at all says nothing more is needed', async () => {
+    serve('/p?n=nt_16&a=view_details&c=cl_1&v=v_1&code=xc_16', {
+      ...exchangeWith(null),
+      '/claims/cl_1/visits/current': new Response(JSON.stringify({ error: 'x', code: 'not_found' }), { status: 404 }),
+    });
+    await act(async () => { root.render(<CheckInApp options={{ apiBaseUrl: 'https://api.example' }} onResult={() => {}} onError={() => {}} />); });
+    await flush();
+    expect(host.textContent).toMatch(/Nothing more is needed/);
   });
 });

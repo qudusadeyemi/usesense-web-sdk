@@ -48,6 +48,8 @@ export interface PromptLink {
   requestedKind?: string | null;
   /** The request's id (`r=`). */
   requestId?: string | null;
+  /** The visit a visit prompt is about (`v=`). */
+  visitId?: string | null;
 }
 
 const ID = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -65,6 +67,8 @@ export function parsePromptLink(href: string): PromptLink {
   const r = clean(get('r'));
   if (k) out.requestedKind = k;
   if (r) out.requestId = r;
+  const v = clean(get('v'));
+  if (v) out.visitId = v;
   return out;
 }
 
@@ -157,6 +161,28 @@ export interface RequestedStep {
   state?: string | null;
   due_at?: string | null;
   dispute_id?: string | null;
+  /** For `agent_visit`: the claim's current visit, when there is one. */
+  visit_id?: string | null;
+  visit_status?: string | null;
+}
+
+/** A visit as the claim's visit routes answer it (contract section 5). */
+export interface LinkVisit {
+  visit_id: string;
+  status: string;
+  availability?: { days: string[]; band: string } | null;
+  can_change?: boolean;
+  attempt?: number;
+  booked_at?: string | null;
+  closed_reason?: string | null;
+}
+
+/** A booking from a link (POST /v1/address/claims/{id}/visits). */
+export interface LinkVisitBooking {
+  availability: { days: string[]; band: string };
+  contact_phone?: string;
+  directions?: string;
+  consent: { purpose: 'address.agent_visit'; text_version: string; locale: string; screen_id: string };
 }
 
 /** The TL-16 answers to "Your bill shows ... Which is right?" (`which_is_right`). */
@@ -281,8 +307,12 @@ export interface AddressTokenClient {
   /** The answer to "Which is right?" (POST .../answers, question bill_home). 204. */
   answerBillHome(token: AddressToken, answer: BillHomeAnswer): Promise<void>;
   /** "Change or cancel" on a booked visit, under the address token. */
-  changeVisit(token: AddressToken, visitId: string, availability: { days: string[]; band: string }): Promise<unknown>;
-  cancelVisit(token: AddressToken, visitId: string): Promise<unknown>;
+  changeVisit(token: AddressToken, visitId: string, availability: { days: string[]; band: string }): Promise<LinkVisit>;
+  cancelVisit(token: AddressToken, visitId: string): Promise<LinkVisit>;
+  /** Book the visit a reviewer or a dispute asked for, with the person's times and consent. One Idempotency-Key per answer. */
+  bookVisit(token: AddressToken, body: LinkVisitBooking, idempotencyKey: string): Promise<LinkVisit>;
+  /** The claim's current visit (GET .../visits/current); 404 not_found when none. */
+  currentVisit(token: AddressToken): Promise<LinkVisit>;
 }
 
 /** The claim routes' base, for an address token. */
@@ -304,14 +334,14 @@ export function checkInBase(token: Pick<AddressToken, 'windowId'>): string {
 export function createAddressTokenClient(opts: { apiBaseUrl?: string; fetcher?: typeof fetch }): AddressTokenClient {
   const f = opts.fetcher ?? fetch.bind(globalThis);
   const origin = apiOrigin(opts.apiBaseUrl);
-  async function send<T>(path: string, body: unknown, token?: string, noContent = false, method: 'POST' | 'GET' = 'POST'): Promise<T> {
+  async function send<T>(path: string, body: unknown, token?: string, noContent = false, method: 'POST' | 'GET' = 'POST', extra: Record<string, string> = {}): Promise<T> {
     let res: Response;
     // A FormData body sets its own multipart content type.
     const form = typeof FormData !== 'undefined' && body instanceof FormData;
     try {
       res = await f(`${origin}${path}`, {
         method,
-        headers: { ...(method === 'POST' && !form ? { 'content-type': 'application/json' } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) },
+        headers: { ...(method === 'POST' && !form ? { 'content-type': 'application/json' } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}), ...extra },
         body: method === 'POST' ? (form ? body as FormData : JSON.stringify(body)) : undefined,
         // The token is a header the page set; nothing for the browser to store.
         credentials: 'omit',
@@ -385,7 +415,9 @@ export function createAddressTokenClient(opts: { apiBaseUrl?: string; fetcher?: 
     answerBillHome: async (t, answer) => {
       await send<void>(`${claimBase(t)}/answers`, { question: 'bill_home', answer }, t.token, true);
     },
-    changeVisit: (t, id, availability) => send<unknown>(`${claimBase(t)}/visits/${encodeURIComponent(id)}/availability`, { availability }, t.token),
-    cancelVisit: (t, id) => send<unknown>(`${claimBase(t)}/visits/${encodeURIComponent(id)}/cancel`, {}, t.token),
+    changeVisit: (t, id, availability) => send<LinkVisit>(`${claimBase(t)}/visits/${encodeURIComponent(id)}/availability`, { availability }, t.token),
+    cancelVisit: (t, id) => send<LinkVisit>(`${claimBase(t)}/visits/${encodeURIComponent(id)}/cancel`, {}, t.token),
+    bookVisit: (t, body, key) => send<LinkVisit>(`${claimBase(t)}/visits`, body, t.token, false, 'POST', { 'idempotency-key': key }),
+    currentVisit: (t) => send<LinkVisit>(`${claimBase(t)}/visits/current`, undefined, t.token, false, 'GET'),
   };
 }

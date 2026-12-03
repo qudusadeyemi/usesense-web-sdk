@@ -402,8 +402,11 @@ export class FlowError extends Error {
   readonly details?: { errors?: FormFieldError[] };
   /** The HTTP status of the refused request, when there was one. */
   readonly status?: number;
-  constructor(code: FlowErrorCode, message: string, serverCode?: string, details?: { errors?: FormFieldError[] }, status?: number) {
+  /** The field a 400 names (`field` on the server's error), when it names one. */
+  readonly field?: string;
+  constructor(code: FlowErrorCode, message: string, serverCode?: string, details?: { errors?: FormFieldError[] }, status?: number, field?: string) {
     super(message);
+    if (field) this.field = field;
     this.name = 'FlowError';
     this.code = code;
     this.serverCode = serverCode;

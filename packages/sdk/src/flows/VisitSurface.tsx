@@ -37,7 +37,9 @@ type VisitAction = Extract<PendingAction, { kind: 'capture'; capture: 'visit' }>
 /** The consent words shown on the expect screen (the server's form shows the same). */
 export const VISIT_CONSENT_TEXT = 'I agree that my name, phone number, address, directions, photo and the times above are shared with the visiting agent. The agent will carry ID and will never ask for money, a PIN or a code.';
 
-export function VisitSurface({ action, color, busy, serverErrors, api, draft, onDraft, onSubmit, placeWord }: {
+export function VisitSurface({ action, color, busy, serverErrors, api, draft, onDraft, onSubmit, placeWord, notice }: {
+  /** Why the last answer did not go through, shown until the next. */
+  notice?: string;
   action: VisitAction;
   color: string; busy: boolean;
   serverErrors: Record<string, string>;
@@ -121,6 +123,7 @@ export function VisitSurface({ action, color, busy, serverErrors, api, draft, on
     return (
       <form ref={formRef} aria-labelledby={titleId} style={sectionStyle} noValidate onSubmit={(e) => { e.preventDefault(); next(); }}>
         {heading(title, subtitle)}
+        {notice && <p role="alert" style={{ margin: 0, color: t.warning, fontFamily: t.fontBody, fontSize: 14 }}>{notice}</p>}
         <fieldset aria-describedby={allErrors.visit_days ? daysErr : undefined} style={{ border: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
           <legend style={legendStyle}>{txt(v?.days, 'Days you are usually there')}</legend>
           <span style={{ color: t.muted, fontSize: 12, fontFamily: t.fontBody }}>{txt(v?.daysHint, 'Choose every day that suits you.')}</span>
@@ -209,8 +212,12 @@ export function VisitSurface({ action, color, busy, serverErrors, api, draft, on
  * cancelling asks once on the screen itself, since it ends the visit, then
  * re-reads the run.
  */
-export function VisitBookedSurface({ wait, color, busy, onCheckAgain, changeApi, now }: {
+export function VisitBookedSurface({ wait, color, busy, onCheckAgain, changeApi, now, allowChange = true, onDone }: {
   wait: VisitWait; color: string; busy: boolean; onCheckAgain: () => void;
+  /** False when the server says the times can no longer change (`can_change`). Cancel stays. */
+  allowChange?: boolean;
+  /** Out of a run: leave the screen. */
+  onDone?: () => void;
   /** The run's (or the claim's) change and cancel routes. Without it, or without the visit id, nothing is offered. */
   changeApi?: VisitChangeApi | null;
   /** For tests: today, for the days offered when changing the times. */
@@ -326,7 +333,8 @@ export function VisitBookedSurface({ wait, color, busy, onCheckAgain, changeApi,
     </ul>
     {noticeLine}
     <PrimaryButton color={color} disabled={held} onClick={onCheckAgain}>{txt(v?.checkAgain, 'Check again')}</PrimaryButton>
-    {canChange && !locked && <SecondaryButton disabled={held} onClick={() => { setNotice(null); setDays([]); setBand(''); setMode('change'); }}>{txt(v?.change, 'Change the times')}</SecondaryButton>}
+    {canChange && allowChange && !locked && <SecondaryButton disabled={held} onClick={() => { setNotice(null); setDays([]); setBand(''); setMode('change'); }}>{txt(v?.change, 'Change the times')}</SecondaryButton>}
     {canChange && <SecondaryButton disabled={held} onClick={() => { setNotice(null); setMode('cancel'); }}>{txt(v?.cancel, 'Cancel the visit')}</SecondaryButton>}
+    {onDone && <SecondaryButton disabled={held} onClick={onDone}>{txt(copy?.buttons?.done, 'Done')}</SecondaryButton>}
   </>);
 }
