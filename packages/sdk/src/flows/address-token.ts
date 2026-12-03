@@ -30,7 +30,9 @@ import { apiOrigin } from '../utils/api-base';
 import { readError, type InitSessionResponse } from './client';
 import { FlowError, type SubjectAddress } from './types';
 import type { WireBurst } from './check-in';
-import type { ConsentBody } from './address-client';
+import type { AddressProfileResponse, AddressRegionListing, ConsentBody } from './address-client';
+import type { DisputeAnswer, DisputeExplanation } from './dispute';
+import { CHECK_IN_CAPABILITY } from './capabilities';
 
 /** The parameters of a prompt link. */
 export interface PromptLink {
@@ -154,6 +156,54 @@ export interface CheckInAnswer {
   check_in_id?: string;
 }
 
+/** An answer to NT-MOVE-CHECK (POST /v1/address/claims/{id}/answers). */
+export type MoveCheckAnswer = 'still_here' | 'moved' | 'only_away';
+
+/** What the recapture route answers (haa-phase45-contract.md, "Claim recapture (API-11)"). */
+export interface RecaptureAnswer {
+  claim_id: string;
+  previous_claim_id?: string;
+  source?: string;
+  replayed?: boolean;
+  capture?: { result?: 'saved' | 'review' | 'blocked' | string; reasons?: string[] } | null;
+  address_token?: { token: string; expires_at?: string } | null;
+  next?: {
+    kind: 'window' | 'check_in' | 'done' | string;
+    reason?: string | null;
+    setup?: { window_id?: string; observation_token?: string; token_expires_at?: string; route?: string } | null;
+  } | null;
+}
+
+/** The observation setup answer the claim window routes give (Phase 2 contract section 3, plus `purpose`). */
+interface WindowSetupAnswer {
+  window_id?: string;
+  observation_token?: string;
+  token_expires_at?: string;
+  route?: string;
+  purpose?: string;
+}
+
+/**
+ * The window a claim route opened, as a token the check-in screens use: the
+ * observation token for that window, in memory like the address token.
+ */
+export function windowTokenFrom(setup: WindowSetupAnswer | null | undefined, from: AddressToken): AddressToken | null {
+  if (!setup || typeof setup.observation_token !== 'string' || !setup.observation_token || typeof setup.window_id !== 'string' || !setup.window_id) return null;
+  return {
+    token: setup.observation_token, tokenType: 'observation', expiresAt: setup.token_expires_at ?? null, windowId: setup.window_id, claimId: from.claimId,
+    ...(from.subjectAddress !== undefined ? { subjectAddress: from.subjectAddress } : {}),
+    ...(from.operatorName !== undefined ? { operatorName: from.operatorName } : {}),
+  };
+}
+
+/**
+ * The claim routes take the address token (API-11). The web announces only
+ * what it can complete there: the check-in. Never a device block: a
+ * `platform: "web"` is refused, since the web never observes in the
+ * background (spec 8.13).
+ */
+export const CLAIM_WINDOW_BODY = { capabilities: [CHECK_IN_CAPABILITY] } as const;
+
 export interface AddressTokenClient {
   exchange(code: string, binding: string): Promise<AddressToken>;
   /** The face session for a check-in's selfie, under the address token. */
@@ -161,6 +211,33 @@ export interface AddressTokenClient {
   submitCheckIn(token: AddressToken, body: { burst: WireBurst; session_id: string | null }): Promise<CheckInAnswer>;
   /** Only with a window: the window's consent route (16.3). */
   recordConsent(token: AddressToken, body: ConsentBody): Promise<void>;
+  /**
+   * With an address token: open (or reopen) the claim's check-in window and
+   * get its observation token. `refresh` is a monitoring reminder (NT-REFRESH:
+   * POST .../windows); `check_in` an evidence request or a dispute
+   * (POST .../check-ins).
+   */
+  openClaimWindow(token: AddressToken, kind: 'refresh' | 'check_in'): Promise<AddressToken>;
+  /** NT-MOVE-CHECK's answer. 204. */
+  answerMoveCheck(token: AddressToken, answer: MoveCheckAnswer): Promise<void>;
+  /** "This is wrong" from a link (POST /v1/address/claims/{id}/disputes). */
+  openDispute(token: AddressToken, body: { explanation: DisputeExplanation; statement?: string }): Promise<DisputeAnswer>;
+  /** Re-enter the address (POST /v1/address/claims/{id}/recapture), with the address capture's payload. */
+  recapture(token: AddressToken, body: Record<string, unknown>): Promise<RecaptureAnswer>;
+  /**
+   * The country profile and region lists for re-entering the address, read
+   * with the address token. The contract names no address-token route for
+   * them yet; these are the reference routes (16.2), which accept an address
+   * token only once the server mounts them for it.
+   */
+  profile(token: AddressToken, country: string): Promise<AddressProfileResponse>;
+  regions(token: AddressToken, query: { country: string; parent?: string | null; q?: string | null }): Promise<AddressRegionListing>;
+}
+
+/** The claim routes' base, for an address token. */
+export function claimBase(token: Pick<AddressToken, 'claimId'>): string {
+  if (token.claimId) return `/v1/address/claims/${encodeURIComponent(token.claimId)}`;
+  throw new FlowError('token_invalid', 'The link does not name an address');
 }
 
 /**
@@ -176,13 +253,13 @@ export function checkInBase(token: Pick<AddressToken, 'windowId'>): string {
 export function createAddressTokenClient(opts: { apiBaseUrl?: string; fetcher?: typeof fetch }): AddressTokenClient {
   const f = opts.fetcher ?? fetch.bind(globalThis);
   const origin = apiOrigin(opts.apiBaseUrl);
-  async function send<T>(path: string, body: unknown, token?: string, noContent = false): Promise<T> {
+  async function send<T>(path: string, body: unknown, token?: string, noContent = false, method: 'POST' | 'GET' = 'POST'): Promise<T> {
     let res: Response;
     try {
       res = await f(`${origin}${path}`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
-        body: JSON.stringify(body),
+        method,
+        headers: { ...(method === 'POST' ? { 'content-type': 'application/json' } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) },
+        body: method === 'POST' ? JSON.stringify(body) : undefined,
         // The token is a header the page set; nothing for the browser to store.
         credentials: 'omit',
       });
@@ -219,6 +296,24 @@ export function createAddressTokenClient(opts: { apiBaseUrl?: string; fetcher?: 
     recordConsent: async (t, body) => {
       if (!t.windowId) return;
       await send<void>(`/v1/address/windows/${encodeURIComponent(t.windowId)}/consents`, body, t.token, true);
+    },
+    openClaimWindow: async (t, kind) => {
+      const setup = await send<WindowSetupAnswer>(`${claimBase(t)}/${kind === 'refresh' ? 'windows' : 'check-ins'}`, CLAIM_WINDOW_BODY, t.token);
+      const w = windowTokenFrom(setup, t);
+      if (!w) throw new FlowError('unknown', 'The check-in could not be opened');
+      return w;
+    },
+    answerMoveCheck: async (t, answer) => {
+      await send<void>(`${claimBase(t)}/answers`, { question: 'move_check', answer }, t.token, true);
+    },
+    openDispute: (t, body) => send<DisputeAnswer>(`${claimBase(t)}/disputes`, body, t.token),
+    recapture: (t, body) => send<RecaptureAnswer>(`${claimBase(t)}/recapture`, body, t.token),
+    profile: (t, country) => send<AddressProfileResponse>(`/v1/address/profiles/${encodeURIComponent(country.toUpperCase())}`, undefined, t.token, false, 'GET'),
+    regions: (t, { country, parent, q }) => {
+      const p = new URLSearchParams({ country: country.toUpperCase() });
+      if (parent) p.set('parent', parent);
+      if (q) p.set('q', q);
+      return send<AddressRegionListing>(`/v1/address/regions?${p.toString()}`, undefined, t.token, false, 'GET');
     },
   };
 }

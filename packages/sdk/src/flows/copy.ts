@@ -106,6 +106,48 @@ export interface FlowCopy {
   };
 
   /**
+   * The agent visit screens (`visit` kind, 12.2): availability, what to
+   * expect and the booked screen. `{place}` is "home" or "shop",
+   * `{days}` the working days. `rebookTitle` and `rebookSubtitle` head the
+   * screen offered after a visit that could not be completed.
+   */
+  visit?: {
+    title?: string; subtitle?: string; rebookTitle?: string; rebookSubtitle?: string;
+    chooseTitle?: string; chooseVisit?: string; chooseOther?: string;
+    days?: string; daysHint?: string; band?: string; bandMorning?: string; bandAfternoon?: string; bandEvening?: string;
+    phone?: string; phoneHint?: string; directions?: string; directionsHint?: string;
+    pickDay?: string; pickBand?: string; badPhone?: string;
+    next?: string; expectTitle?: string; expectWithin?: string; expectId?: string; expectNever?: string; expectFind?: string;
+    consent?: string; book?: string; back?: string;
+    bookedTitle?: string; bookedBody?: string; bring?: string; arrangingTitle?: string; arrangingBody?: string; checkAgain?: string;
+  };
+
+  /**
+   * "This is wrong" (Human at Address 15.5): the action on the end screen
+   * when an address step went to review or was not accepted, its picker and
+   * what the person hears after. Server copy keys: address.dispute.action,
+   * .title, .option.<explanation>, .sent, .already_open, .limit. `{operator}`
+   * in `limit` is the operator's name.
+   */
+  dispute?: {
+    action?: string; title?: string; subtitle?: string;
+    optionILiveThere?: string; optionBillIsMine?: string; optionTravelling?: string; optionTypedWrong?: string; optionOther?: string;
+    statement?: string; statementHint?: string; send?: string; pick?: string;
+    sent?: string; sentBody?: string; sentNextStep?: string; alreadyOpen?: string; limit?: string; failed?: string;
+  };
+
+  /**
+   * A prompt link that is not a window check-in (`flows.checkIn`): a
+   * reviewer's request, a dispute update, a monitoring refresh or move
+   * question, and re-entering the address.
+   */
+  link?: {
+    chooseTitle?: string; chooseSubtitle?: string; chooseCheckIn?: string; chooseRecapture?: string; chooseDispute?: string;
+    answered?: string; answeredBody?: string; recaptureTitle?: string; recaptureSaved?: string; recaptureSavedBody?: string;
+    notRequested?: string; recaptureLimit?: string; addressGone?: string;
+  };
+
+  /**
    * "What's collected and how to stop" (spec PR-4). Purpose names are
    * overridden through `help`, keyed by the server's copy key, for example
    * `help['consent.check_in']`.
@@ -196,6 +238,9 @@ export function mergeCopy(high: FlowCopy | undefined, low: FlowCopy | undefined)
     address: mergeGroup(high.address, low.address),
     checkIn: mergeGroup(high.checkIn, low.checkIn),
     door: mergeGroup(high.door, low.door),
+    visit: mergeGroup(high.visit, low.visit),
+    dispute: mergeGroup(high.dispute, low.dispute),
+    link: mergeGroup(high.link, low.link),
     consent: mergeGroup(high.consent, low.consent),
     document: mergeGroup(high.document, low.document),
     form: mergeGroup(high.form, low.form),

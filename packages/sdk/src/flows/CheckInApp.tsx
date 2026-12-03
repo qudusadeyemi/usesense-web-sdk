@@ -10,20 +10,32 @@
  * The token is held in a ref for the page's life: never in a URL, never in
  * browser storage. The result is shown with the SDK-44 rule (a browser
  * check-in is received and reviewed, never "passed").
+ *
+ * Phases 4 and 5: a claim's prompt (an address token) is handled here too,
+ * on the same exchange and the same screens (link-intent.ts): a monitoring
+ * refresh or a reviewer's or dispute's check-in opens the claim's check-in
+ * window and runs this check-in on it; the move question posts its answer;
+ * "The address was typed wrong" and "I've moved" re-enter the address on
+ * the address capture screen (recapture); a dispute update can be disputed
+ * again. Nothing passive: a browser never observes in the background.
  */
 
 import { useEffect, useRef, useState } from 'react';
 import { PrimerFrame } from '../components/FacePrimer';
 import { VerificationCaptureEngine } from '../components/VerificationCaptureEngine';
 import type { CaptureSessionData, Environment } from '../types';
-import { createAddressTokenClient, newWebBinding, takePromptLink, type AddressToken, type AddressTokenClient, type PromptLink } from './address-token';
+import { createAddressTokenClient, newWebBinding, takePromptLink, windowTokenFrom, type AddressToken, type AddressTokenClient, type PromptLink } from './address-token';
 import { CheckInSurface } from './CheckInSurface';
 import { buildCheckInBody, checkInOutcomeCopy, type CheckInBurst } from './check-in';
 import { mergeCopy, txt, type FlowCopy } from './copy';
 import { injectBrandFonts, useFlowTheme, type FlowAppearance } from './theme';
 import { FlowError, type SubjectAddress } from './types';
 import { isStepRefusal, stepRefusedText } from './run-state';
-import { CopyCtx, PrimaryButton, ResultFocus, Spinner, ThemeCtx, primerTokens } from './ui';
+import { linkIntent, type LinkStep } from './link-intent';
+import { AddressSurface, type AddressApi } from './AddressSurface';
+import { DisputeSurface } from './DisputeSurface';
+import type { DisputeResult } from './dispute';
+import { CopyCtx, PrimaryButton, ResultFocus, SecondaryButton, Spinner, ThemeCtx, primerTokens } from './ui';
 import { apiV1Base } from '../utils/api-base';
 
 /** Options for `flows.checkIn`. */
@@ -49,6 +61,15 @@ export interface CheckInLinkOptions {
   logoUrl?: string;
   /** Fired when the person cancels. */
   onCancel?: () => void;
+  /**
+   * For a reviewer's request (`a=requested_step`) or a dispute update
+   * (`a=open_result`), whose link does not say what is asked: the step your
+   * backend knows was requested (the evidence request's kind, or the
+   * dispute's `requested_evidence`). `check_in` for a check-in, `recapture`
+   * for re-entering the address, `dispute` for "This is wrong". Left out,
+   * the person picks from what the web can do.
+   */
+  step?: LinkStep;
 }
 
 /**
@@ -66,6 +87,12 @@ export interface CheckInLinkResult {
   received: boolean;
   /** The server's wording key (`check_in.recorded`, `check_in.not_at_place` ...). */
   messageKey: string;
+  /**
+   * Set when the link was not a check-in: `answer` (the move question),
+   * `dispute` ("This is wrong"), `recapture` (the address entered again,
+   * with nothing more to do now). Absent for a check-in.
+   */
+  kind?: 'answer' | 'dispute' | 'recapture';
 }
 
 /** What the page holds about the answer, for its own end screen. */
@@ -80,6 +107,10 @@ type Phase =
   | { kind: 'face'; session: CaptureSessionData; burst: CheckInBurst }
   | { kind: 'submitting' }
   | { kind: 'done'; result: CheckInAnswerShown }
+  | { kind: 'choose'; options: LinkStep[] }
+  | { kind: 'dispute' }
+  | { kind: 'recapture'; errors: Record<string, string> }
+  | { kind: 'message'; title: string; body: string; result: CheckInLinkResult }
   | { kind: 'failed'; error: FlowError };
 
 export function CheckInApp({ options, onResult, onError, client, promptLink }: {
@@ -96,8 +127,11 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
   const copy = mergeCopy(options.copy, undefined);
   const c = copy?.checkIn;
   const clientRef = useRef<AddressTokenClient>(client ?? createAddressTokenClient({ apiBaseUrl: options.apiBaseUrl }));
-  // The address token: here, and only here, for the page's life.
+  // The token the screens use: here, and only here, for the page's life.
+  // For a claim's prompt it becomes the opened window's observation token,
+  // and the claim's address token is kept beside it.
   const tokenRef = useRef<AddressToken | null>(null);
+  const addressTokenRef = useRef<AddressToken | null>(null);
   const startedRef = useRef(false);
   // The exchange's binding for this page, in memory beside the token.
   const bindingRef = useRef<string>(newWebBinding());
@@ -119,18 +153,105 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
     }
     clientRef.current.exchange(link.code, bindingRef.current).then(
       (t) => {
-        tokenRef.current = { ...t, windowId: t.windowId ?? link.windowId, claimId: t.claimId ?? link.claimId };
-        // A check-in needs a window (contract); a claim-only prompt is not one.
-        if (!tokenRef.current.windowId) {
-          setPhase({ kind: 'failed', error: new FlowError('token_invalid', 'This link is not for a check-in', 'not_a_check_in') });
-          return;
-        }
+        // A claim's token never takes the link's window: only a window
+        // prompt's code opens a window (contract).
+        const address = t.tokenType === 'address';
+        tokenRef.current = { ...t, windowId: address ? null : t.windowId ?? link.windowId, claimId: t.claimId ?? link.claimId };
         setWhose({ address: t.subjectAddress ?? null, operator: t.operatorName ?? null });
-        setPhase({ kind: 'check_in' });
+        void follow(linkIntent(tokenRef.current, link.action, options.step));
       },
       (e) => setPhase({ kind: 'failed', error: e instanceof FlowError ? e : new FlowError('unknown', String(e)) }),
     );
   }, [link]);
+
+  const failWith = (e: unknown) => setPhase({ kind: 'failed', error: e instanceof FlowError ? e : new FlowError('unknown', String(e)) });
+
+  /** Open the claim's check-in window and run the check-in on it. */
+  const claimCheckIn = async (refresh: boolean) => {
+    const token = tokenRef.current;
+    if (!token) return;
+    setPhase({ kind: 'submitting' });
+    try {
+      tokenRef.current = await clientRef.current.openClaimWindow(token, refresh ? 'refresh' : 'check_in');
+      addressTokenRef.current = token;
+      setPhase({ kind: 'check_in' });
+    } catch (e) { failWith(e); }
+  };
+
+  const follow = async (intent: ReturnType<typeof linkIntent>) => {
+    const token = tokenRef.current;
+    if (!token) return;
+    switch (intent.kind) {
+      case 'window_check_in':
+        if (!token.windowId) { setPhase({ kind: 'failed', error: new FlowError('token_invalid', 'This link is not for a check-in', 'not_a_check_in') }); return; }
+        setPhase({ kind: 'check_in' });
+        return;
+      case 'claim_check_in':
+        await claimCheckIn(intent.refresh);
+        return;
+      case 'recapture':
+        setPhase({ kind: 'recapture', errors: {} });
+        return;
+      case 'dispute':
+        setPhase({ kind: 'dispute' });
+        return;
+      case 'choose':
+        setPhase({ kind: 'choose', options: intent.options });
+        return;
+      case 'move_answer': {
+        setPhase({ kind: 'submitting' });
+        try {
+          await clientRef.current.answerMoveCheck(token, intent.answer);
+        } catch (e) {
+          // Already answered (422 question_not_open): the answer stands; for
+          // "I've moved" the new address is still wanted.
+          if (!(e instanceof FlowError && e.serverCode === 'question_not_open')) { failWith(e); return; }
+        }
+        if (intent.answer === 'moved') { setPhase({ kind: 'recapture', errors: {} }); return; }
+        setPhase({
+          kind: 'message',
+          title: txt(copy?.link?.answered, 'Thank you'),
+          body: txt(copy?.link?.answeredBody, 'Your answer was sent. You do not need to do anything else now.'),
+          result: { received: true, messageKey: 'move_check.recorded', kind: 'answer' },
+        });
+        return;
+      }
+    }
+  };
+
+  /** Send the address entered again (API-11), then run what comes next. */
+  const sendRecapture = async (inputs: Record<string, unknown>) => {
+    const token = addressTokenRef.current ?? tokenRef.current;
+    if (!token) return;
+    setPhase({ kind: 'submitting' });
+    try {
+      const r = await clientRef.current.recapture(token, inputs);
+      const next = r.next;
+      if (next && (next.kind === 'check_in' || next.kind === 'window')) {
+        const w = windowTokenFrom(next.setup ?? null, { ...token, claimId: r.claim_id });
+        if (w) {
+          addressTokenRef.current = token;
+          tokenRef.current = w;
+          setPhase({ kind: 'check_in' });
+          return;
+        }
+      }
+      setPhase({
+        kind: 'message',
+        title: txt(copy?.link?.recaptureSaved, 'Your address was sent'),
+        body: txt(copy?.link?.recaptureSavedBody, 'We will look at it and let you know. You do not need to do anything else now.'),
+        result: { received: true, messageKey: 'recapture.saved', kind: 'recapture' },
+      });
+    } catch (e) {
+      if (e instanceof FlowError && e.code === 'invalid_input' && e.details?.errors?.length) {
+        const errors: Record<string, string> = {};
+        for (const item of e.details.errors) errors[item.field_key] = item.message;
+        setPhase({ kind: 'recapture', errors });
+        return;
+      }
+      failWith(e);
+    }
+  };
 
   const startFace = async (burst: CheckInBurst) => {
     const token = tokenRef.current;
@@ -229,6 +350,54 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
         onStartFace={(burst) => void startFace(burst)}
       />
     );
+  } else if (phase.kind === 'choose') {
+    const l = copy?.link;
+    const label = (o: LinkStep) => o === 'check_in' ? txt(l?.chooseCheckIn, 'Check in at my address')
+      : o === 'recapture' ? txt(l?.chooseRecapture, 'Enter my address again') : txt(copy?.dispute?.action, 'This is wrong');
+    body = (
+      <ResultFocus title={txt(l?.chooseTitle, 'What were you asked to do?')} subtitle={txt(l?.chooseSubtitle, 'Choose the step from the message you were sent.')}>
+        {phase.options.map((o, i) => (
+          i === 0
+            ? <PrimaryButton key={o} color={theme.primary} onClick={() => void follow(o === 'check_in' ? { kind: 'claim_check_in', refresh: false } : { kind: o })}>{label(o)}</PrimaryButton>
+            : <SecondaryButton key={o} onClick={() => void follow(o === 'check_in' ? { kind: 'claim_check_in', refresh: false } : { kind: o })}>{label(o)}</SecondaryButton>
+        ))}
+      </ResultFocus>
+    );
+  } else if (phase.kind === 'dispute') {
+    const token = tokenRef.current;
+    body = (
+      <DisputeSurface
+        color={theme.primary}
+        operator={whose.operator ?? options.displayName}
+        onSend={(b) => clientRef.current.openDispute(token!, b)}
+        onDone={(r: DisputeResult) => onResult({ received: r.kind === 'sent' || r.kind === 'already_open', messageKey: `dispute.${r.kind}`, kind: 'dispute' })}
+      />
+    );
+  } else if (phase.kind === 'recapture') {
+    const token = addressTokenRef.current ?? tokenRef.current!;
+    const api: AddressApi = {
+      profile: (country) => clientRef.current.profile(token, country),
+      regions: (q) => clientRef.current.regions(token, q),
+      // The recapture route records the claim; there is no consent route for a claim token.
+      recordConsent: async () => {},
+    };
+    body = (
+      <AddressSurface
+        action={{ kind: 'capture', capture: 'address', addressConfig: { place_type: 'ask', here_now: 'off' } }}
+        color={theme.primary}
+        busy={false}
+        serverErrors={phase.errors}
+        api={api}
+        onSubmit={(inputs) => void sendRecapture(inputs)}
+      />
+    );
+  } else if (phase.kind === 'message') {
+    const m = phase;
+    body = (
+      <ResultFocus title={m.title} subtitle={m.body}>
+        <PrimaryButton color={theme.primary} onClick={() => onResult(m.result)}>{txt(copy?.buttons?.done, 'Done')}</PrimaryButton>
+      </ResultFocus>
+    );
   } else if (phase.kind === 'done') {
     const o = checkInOutcomeCopy(phase.result.result, phase.result.messageKey, c);
     body = (
@@ -237,22 +406,36 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
       </ResultFocus>
     );
   } else {
-    const notCheckIn = phase.error.serverCode === 'not_a_check_in';
-    // 429 rate_limited: the window's check-in sessions for today are used up.
-    const limited = phase.error.serverCode === 'rate_limited';
-    const invalid = !notCheckIn && !limited && (phase.error.code === 'token_invalid' || phase.error.code === 'token_expired');
-    body = (
-      <ResultFocus
-        title={notCheckIn ? txt(c?.notACheckIn, 'This link is not for a check-in')
-          : limited ? txt(c?.rateLimited, 'No more check-ins can be started today')
-          : invalid ? txt(c?.linkInvalid, 'This link has expired or was already used') : txt(copy?.errors?.generic, 'Something went wrong')}
-        subtitle={notCheckIn ? 'Open it in the app it came from.'
-          : limited ? 'Try again tomorrow.'
-          : invalid ? 'Open the latest message you were sent, or ask for a new link.' : phase.error.message}
-      >
-        <PrimaryButton color={theme.primary} onClick={() => onError(phase.error)}>{txt(copy?.buttons?.done, 'Done')}</PrimaryButton>
-      </ResultFocus>
-    );
+    const code = phase.error.serverCode;
+    const notCheckIn = code === 'not_a_check_in';
+    if (code === 'recapture_not_requested' || code === 'recapture_limit_reached' || code === 'monitoring_not_active' || code === 'conflict') {
+      const l = copy?.link;
+      const title = code === 'recapture_not_requested' ? txt(l?.notRequested, 'This is not what was asked for')
+        : code === 'recapture_limit_reached' ? txt(l?.recaptureLimit, 'Your address cannot be changed again from this link')
+        : code === 'conflict' ? txt(l?.addressGone, 'This address is no longer in use')
+        : txt(c?.windowEnded, 'This check is already finished');
+      body = (
+        <ResultFocus title={title} subtitle="Open the latest message you were sent, or contact the company that asked you to verify.">
+          <PrimaryButton color={theme.primary} onClick={() => onError(phase.error)}>{txt(copy?.buttons?.done, 'Done')}</PrimaryButton>
+        </ResultFocus>
+      );
+    } else {
+      // 429 rate_limited: the window's check-in sessions for today are used up.
+      const limited = phase.error.serverCode === 'rate_limited';
+      const invalid = !notCheckIn && !limited && (phase.error.code === 'token_invalid' || phase.error.code === 'token_expired');
+      body = (
+        <ResultFocus
+          title={notCheckIn ? txt(c?.notACheckIn, 'This link is not for a check-in')
+            : limited ? txt(c?.rateLimited, 'No more check-ins can be started today')
+            : invalid ? txt(c?.linkInvalid, 'This link has expired or was already used') : txt(copy?.errors?.generic, 'Something went wrong')}
+          subtitle={notCheckIn ? 'Open it in the app it came from.'
+            : limited ? 'Try again tomorrow.'
+            : invalid ? 'Open the latest message you were sent, or ask for a new link.' : phase.error.message}
+        >
+          <PrimaryButton color={theme.primary} onClick={() => onError(phase.error)}>{txt(copy?.buttons?.done, 'Done')}</PrimaryButton>
+        </ResultFocus>
+      );
+    }
   }
 
   return (

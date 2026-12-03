@@ -29,7 +29,8 @@ import { txt, type FlowCopy } from './copy';
 import type { PendingAction } from './types';
 import { PrimaryButton, SecondaryButton, useCopy, useTheme } from './ui';
 
-export type AddressApi = Pick<AddressRunClient, 'profile' | 'regions' | 'recordConsent' | 'collected'>;
+/** The reference and consent routes. `collected` only where a route reads it (a run): out of a run there is none. */
+export type AddressApi = Pick<AddressRunClient, 'profile' | 'regions' | 'recordConsent'> & Partial<Pick<AddressRunClient, 'collected'>>;
 
 type AddressAction = Extract<PendingAction, { kind: 'capture'; capture: 'address' }>;
 
@@ -219,7 +220,7 @@ export function AddressSurface({ action, color, busy, serverErrors, onSubmit, dr
         <p style={{ color: t.muted, margin: 0, fontFamily: t.fontBody, fontSize: 13 }}>
           {txt(a?.consent, 'By submitting, you agree that this address is stored and checked to confirm where you live or trade.')}
         </p>
-        {api && <WhatsCollected api={api} textVersion={ADDRESS_TEXT_VERSION} screenId={ADDRESS_CONSENT_SCREEN} />}
+        {api?.collected && <WhatsCollected api={{ recordConsent: api.recordConsent, collected: api.collected }} textVersion={ADDRESS_TEXT_VERSION} screenId={ADDRESS_CONSENT_SCREEN} />}
         <PrimaryButton color={color} disabled={held} onClick={() => void submit()}>
           {held ? txt(copy?.buttons?.submitting, 'Submitting…') : txt(a?.submit, 'Submit address')}
         </PrimaryButton>
@@ -374,7 +375,7 @@ export function AddressSurface({ action, color, busy, serverErrors, onSubmit, dr
         <p style={{ margin: 0, color: t.muted, fontSize: 13, fontFamily: t.fontBody }}>{txt(a?.hereNowRequired, 'After this, we will ask to read your location once.')}</p>
       )}
 
-      {api && <WhatsCollected api={api} textVersion={ADDRESS_TEXT_VERSION} screenId="web/address/details" />}
+      {api?.collected && <WhatsCollected api={{ recordConsent: api.recordConsent, collected: api.collected }} textVersion={ADDRESS_TEXT_VERSION} screenId="web/address/details" />}
       <PrimaryButton color={color} disabled={held}>{txt(a?.review, 'Review address')}</PrimaryButton>
     </form>
   );

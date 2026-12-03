@@ -14,6 +14,7 @@
  */
 
 import { FLOW_RUNNER_CAPABILITIES } from './device-signals';
+import { VISIT_CAPABILITY } from './visit';
 
 /** Capability string for the `check_in` kind. */
 export const CHECK_IN_CAPABILITY = 'check_in_v1';
@@ -60,11 +61,13 @@ export function cameraUsable(env: CameraEnv): boolean {
 }
 
 /**
- * Every capability this page declares: the ones every browser can complete,
- * plus the camera kinds where the camera can open.
+ * Every capability this page declares: the ones every browser can complete
+ * (the agent visit screens need no camera), plus the camera kinds where the
+ * camera can open. Never a background kind: the web does no observation
+ * and no door scan (spec 8.13, SDK-44).
  */
 export function runnerCapabilities(env: CameraEnv = readCameraEnv()): string[] {
   return cameraUsable(env)
-    ? [...FLOW_RUNNER_CAPABILITIES, CHECK_IN_CAPABILITY, DOOR_PHOTO_CAPABILITY]
-    : [...FLOW_RUNNER_CAPABILITIES];
+    ? [...FLOW_RUNNER_CAPABILITIES, VISIT_CAPABILITY, CHECK_IN_CAPABILITY, DOOR_PHOTO_CAPABILITY]
+    : [...FLOW_RUNNER_CAPABILITIES, VISIT_CAPABILITY];
 }

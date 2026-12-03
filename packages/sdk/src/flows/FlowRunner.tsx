@@ -29,7 +29,7 @@ import {
 import { FRONTAGE_DOCUMENT_TYPE, FRONTAGE_SUBMIT_WAIT_MS, frontageCaptureMethod, prepareFrontagePhoto } from './frontage';
 import { FlowError, type CheckInOutcome, type CameraFacing, type CaptureHints, type FlowRunResult, type FlowRunView, type FormField, type IdTypeOption, type InfoAction, type InfoBulletIcon, type PendingAction, type RunFlowOptions } from './types';
 import { assessDocumentFrame, DEFAULT_DOCUMENT_THRESHOLDS, guidanceFor, isCaptureReady } from './capture-quality';
-import { isPdf, pdfFirstPageToJpegBase64 } from './pdf';
+import { documentUploadPlan, pdfFirstPageToJpegBase64 } from './pdf';
 import { injectBrandFonts, mergeAppearance, useFlowTheme, type FlowAppearance } from './theme';
 import { mergeCopy, txt, type FlowCopy } from './copy';
 import { codeFirstBranding } from './run-branding';
@@ -41,6 +41,10 @@ import { AddressSurface } from './AddressSurface';
 import { CheckInSurface } from './CheckInSurface';
 import { DoorSurface } from './DoorSurface';
 import { DOOR_DOCUMENT_TYPE, doorPhotoLimits } from './door';
+import { VisitBookedSurface, VisitSurface } from './VisitSurface';
+import { DisputeSurface } from './DisputeSurface';
+import { disputeClaimFor } from './dispute';
+import { placeWordFor, visitWaitFor, type VisitDraft, type VisitWait } from './visit';
 import { buildCheckInBody, checkInOutcomeCopy, type CheckInBurst } from './check-in';
 import {
   Centered, CopyCtx, FieldRow, primerTokens, PrimaryButton, ResultFocus, SecondaryButton, Spinner, ThemeCtx, humanise, normaliseField, useCopy, useTheme, validateFieldValue,
@@ -76,6 +80,9 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
   const locationDraftRef = useRef<{ stepKey: string; draft: LocationDraft } | null>(null);
   // The same for an address step, for the same reason.
   const addressDraftRef = useRef<{ stepKey: string; draft: AddressDraft } | null>(null);
+  // The same for a visit step. It holds the phone number only in memory,
+  // and only until the next advance succeeds.
+  const visitDraftRef = useRef<{ stepKey: string; draft: VisitDraft } | null>(null);
   // The burst of a check-in whose selfie is running: set when the check-in
   // starts its face capture, read when the capture completes.
   const checkInBurstRef = useRef<CheckInBurst | null>(null);
@@ -129,6 +136,7 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
       if (next.check_in && typeof next.check_in.message_key === 'string') setCheckInOutcome(next.check_in);
       locationDraftRef.current = null;
       addressDraftRef.current = null;
+      visitDraftRef.current = null;
       setStepNotice(null);
       setView(next);
       setFieldErrors({});
@@ -225,6 +233,7 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
         fieldErrors={fieldErrors}
         locationDraftRef={locationDraftRef}
         addressDraftRef={addressDraftRef}
+        visitDraftRef={visitDraftRef}
         checkInBurstRef={checkInBurstRef}
         checkInOutcome={checkInOutcome}
         stepNotice={stepNotice}
@@ -249,7 +258,7 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
 // the early returns). Pure presentation + the existing handler wiring; no
 // control-flow changes from the original FlowRunner.
 function RunnerBody({
-  view, busy, busyMessage, busySubtitle, captureSession, options, fieldErrors, locationDraftRef, addressDraftRef, addressApi, checkInBurstRef, checkInOutcome, stepNotice, onCheckInOutcomeSeen,
+  view, busy, busyMessage, busySubtitle, captureSession, options, fieldErrors, locationDraftRef, addressDraftRef, visitDraftRef, addressApi, checkInBurstRef, checkInOutcome, stepNotice, onCheckInOutcomeSeen,
   clientRef, advance, fail, setView, setBusy, setBusyMessage, setBusySubtitle, setCaptureSession, onResult,
 }: {
   view: FlowRunView | null;
@@ -261,6 +270,7 @@ function RunnerBody({
   fieldErrors: Record<string, string>;
   locationDraftRef: React.MutableRefObject<{ stepKey: string; draft: LocationDraft } | null>;
   addressDraftRef: React.MutableRefObject<{ stepKey: string; draft: AddressDraft } | null>;
+  visitDraftRef: React.MutableRefObject<{ stepKey: string; draft: VisitDraft } | null>;
   addressApi: AddressRunClient;
   checkInBurstRef: React.MutableRefObject<CheckInBurst | null>;
   checkInOutcome: CheckInOutcome | null;
@@ -278,6 +288,8 @@ function RunnerBody({
 }) {
   const t = useTheme();
   const copy = useCopy();
+  // "This is wrong" open on the end screen (15.5).
+  const [disputing, setDisputing] = useState(false);
   if (!view) return <LoadingScreen primary={t.primary} title={txt(copy?.loading?.default, 'Loading')} />;
 
   // Code first (BRAND-v1): the developer's logo and name over the dashboard's.
@@ -308,7 +320,21 @@ function RunnerBody({
   // It used to go back the moment the run settled, which unmounted the
   // runner before "Under review" or "You're verified" could be seen.
   if (isSettled(view)) {
-    return <TerminalScreen view={view} brand={brand} primary={primary} onDone={() => onResult(resultFor(view))} />;
+    const claimId = disputeClaimFor(view);
+    if (disputing && claimId) {
+      return (
+        <Frame brand={brand} onCancel={() => setDisputing(false)}>
+          <DisputeSurface
+            color={primary}
+            operator={brand?.display_name}
+            onSend={(body) => addressApi.openDispute({ claim_id: claimId, ...body })}
+            onDone={() => onResult(resultFor(view))}
+            onBack={() => setDisputing(false)}
+          />
+        </Frame>
+      );
+    }
+    return <TerminalScreen view={view} brand={brand} primary={primary} onDone={() => onResult(resultFor(view))} onDispute={claimId ? () => setDisputing(true) : undefined} />;
   }
 
   // Face capture: hand off to the existing engine; advance with the produced refs.
@@ -377,6 +403,10 @@ function RunnerBody({
         onLocationDraft={(draft) => { locationDraftRef.current = { stepKey, draft }; }}
         addressDraft={addressDraftRef.current?.stepKey === stepKey ? addressDraftRef.current.draft : undefined}
         onAddressDraft={(draft) => { addressDraftRef.current = { stepKey, draft }; }}
+        visitDraft={visitDraftRef.current?.stepKey === stepKey ? visitDraftRef.current.draft : undefined}
+        onVisitDraft={(draft) => { visitDraftRef.current = { stepKey, draft }; }}
+        visitWait={visitWaitFor(view)}
+        placeWord={placeWordFor(view) ?? undefined}
         addressApi={addressApi}
         // The photo of the building on a location step. Deliberately not the
         // document path below: no loading screen, no advance, and a failure
@@ -473,6 +503,13 @@ interface SurfaceProps {
   /** What was entered on this address step before a rejected submit. */
   addressDraft?: AddressDraft;
   onAddressDraft: (draft: AddressDraft) => void;
+  /** What was entered on this visit step before a rejected submit. */
+  visitDraft?: VisitDraft;
+  onVisitDraft: (draft: VisitDraft) => void;
+  /** The visit the run waits on, when the server serves its waiting screen for one. */
+  visitWait: VisitWait | null;
+  /** "home" or "shop", from the run's address step. */
+  placeWord?: string;
   /** The run-scoped address routes. */
   addressApi: AddressRunClient;
   /** Store a location step's frontage photo (base64 JPEG); resolves to its document id. */
@@ -553,6 +590,20 @@ function Surface(props: SurfaceProps) {
       onSubmit={props.onSubmitForm}
     />;
   }
+  if (action.kind === 'capture' && action.capture === 'visit') {
+    return <VisitSurface
+      key={props.stepKey}
+      action={action}
+      color={props.primary}
+      busy={props.busy}
+      serverErrors={props.fieldErrors}
+      api={props.addressApi}
+      draft={props.visitDraft}
+      onDraft={props.onVisitDraft}
+      placeWord={props.placeWord}
+      onSubmit={props.onSubmitForm}
+    />;
+  }
   if (action.kind === 'capture' && action.capture === 'id_number') {
     return <IdNumberSurface idTypes={action.idTypes ?? []} color={props.primary} busy={props.busy} onSubmit={props.onSubmitForm} />;
   }
@@ -568,6 +619,11 @@ function Surface(props: SurfaceProps) {
       captureSurface={props.documentCaptureSurface}
       onUpload={props.onUploadDocument}
     />;
+  }
+  // The run waits on a booked visit: the booked screen, in place of the
+  // server's generic waiting screen. Its button is the same advance.
+  if (action.kind === 'info' && props.visitWait) {
+    return <VisitBookedSurface wait={props.visitWait} color={props.primary} busy={props.busy} onCheckAgain={props.onSubmitConsent} />;
   }
   if (action.kind === 'info') {
     return <InfoSurface action={action} color={props.primary} busy={props.busy} onAdvance={props.onSubmitConsent} onCancel={props.onCancel} />;
@@ -1387,7 +1443,16 @@ function DocumentSurface({ documentCategory, documentTypes, camera, captureMetho
   const onFile = useCallback((file: File) => {
     // A PDF can't be displayed on the dashboard or used for face matching, so
     // render its first page to a JPEG and upload that. Images upload as-is.
-    if (isPdf(file)) {
+    // A proof of address keeps its PDF: the original bytes, so the server
+    // can read the file's own history (keepsPdfOriginal in pdf.ts).
+    const plan = documentUploadPlan(file, documentCategory);
+    if (plan === 'original_pdf') {
+      const reader = new FileReader();
+      reader.onload = () => onUpload(String(reader.result).split(',')[1] ?? '', 'application/pdf', documentCategory, 'upload');
+      reader.readAsDataURL(file);
+      return;
+    }
+    if (plan === 'pdf_to_jpeg') {
       setGuidance('Preparing your document…');
       void file.arrayBuffer()
         .then(pdfFirstPageToJpegBase64)
@@ -1549,7 +1614,11 @@ function LoadingScreen({ primary, brand, title, subtitle }: { primary: string; b
 }
 
 /** The end screen for a settled run (terminal, or held for review). */
-export function TerminalScreen({ view, brand, primary, onDone }: { view: FlowRunView; brand: FlowRunView['branding']; primary: string; onDone?: () => void }) {
+export function TerminalScreen({ view, brand, primary, onDone, onDispute }: {
+  view: FlowRunView; brand: FlowRunView['branding']; primary: string; onDone?: () => void;
+  /** Offer "This is wrong" (an address step went to review or was not accepted). */
+  onDispute?: () => void;
+}) {
   const t = useTheme();
   const copy = useCopy();
   const kind = endScreenKind(view);
@@ -1567,6 +1636,7 @@ export function TerminalScreen({ view, brand, primary, onDone }: { view: FlowRun
           ) : onDone ? (
             <PrimaryButton color={primary} onClick={onDone}>{txt(copy?.buttons?.done, 'Done')}</PrimaryButton>
           ) : null}
+          {onDispute && <SecondaryButton onClick={onDispute}>{txt(copy?.dispute?.action, 'This is wrong')}</SecondaryButton>}
         </Centered>
       </main>
       <Footer brand={brand} />

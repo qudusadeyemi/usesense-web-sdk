@@ -242,6 +242,20 @@ export type PendingAction =
       /** Photos allowed, 3 by default. */
       max_photos?: number;
     }
+  /**
+   * The agent visit screens (Human at Address 12.2, AV-21): when the person
+   * is usually at the address, what to expect, then the booking. Sent only to
+   * a client that declared `visit_v1`; any other client gets the form
+   * fallback. Answered through `/advance` with `visit_days`, `visit_band`,
+   * optional `visit_phone`, `visit_directions` and `visit_choice`, after the
+   * `address.agent_visit` consent is recorded on the run's consent route.
+   */
+  | {
+      kind: 'capture';
+      capture: 'visit';
+      toolId?: string;
+      visitConfig?: VisitConfig;
+    }
   /** Device Trust with no camera: post the device's signals with `nonce`. */
   | { kind: 'capture'; capture: 'device'; toolId?: string; nonce?: string }
   | {
@@ -263,6 +277,26 @@ export type PendingAction =
    * note, never shown to the person.
    */
   | { kind: 'await_review'; stepId: string; instructions?: string };
+
+/** A band of the day a visit can fall in (12.2). */
+export type VisitBand = 'morning' | 'afternoon' | 'evening';
+
+/** What the visit screens need (haa-phase3-contract.md, "SDK capture kind `visit`"). */
+export interface VisitConfig {
+  visit_id?: string;
+  /** The next working days, Place dates (YYYY-MM-DD). */
+  days?: string[];
+  bands?: VisitBand[];
+  /** The person may confirm the address another way instead. */
+  choice?: boolean;
+  /** The run holds no contact number: ask for one. */
+  needs_phone?: boolean;
+  consent?: { purpose: 'address.agent_visit' | string; text_version: string; screen_id: string };
+  /** What to expect: the working days and the description the agent will use. */
+  expect?: { working_days?: number; description?: string | null };
+  /** A second attempt after one that could not be completed. */
+  rebooking?: boolean;
+}
 
 /** One selectable ID type on an id_number capture step. */
 export interface IdTypeOption {
