@@ -454,7 +454,7 @@ function Surface(props: SurfaceProps) {
   if (action.kind === 'capture' && action.capture === 'document') {
     return <DocumentSurface
       documentCategory={action.documentCategory}
-      documentTypes={action.documentTypes ?? []}
+      documentTypes={action.documentTypes?.length ? action.documentTypes : action.documentType ? [action.documentType] : []}
       camera={action.camera}
       captureMethods={action.captureMethods}
       captureHints={action.captureHints}

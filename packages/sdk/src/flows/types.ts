@@ -131,6 +131,8 @@ export type PendingAction =
       capture: 'document';
       documentCategory: string;
       documentTypes?: string[];
+      /** The one document already chosen (server proof of address): the capture screen's title. */
+      documentType?: string;
       issuingCountries?: string[];
       /** Camera the document should be captured with. Defaults to 'rear'. */
       camera?: CameraFacing;
