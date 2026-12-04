@@ -149,7 +149,7 @@ export interface FlowCopy {
   };
 
   /**
-   * A prompt link that is not a window check-in (`flows.checkIn`): a
+   * A prompt link that is not a window check-in (`AddressCheck.open`): a
    * reviewer's request, a dispute update, a monitoring refresh or move
    * question, and re-entering the address.
    */

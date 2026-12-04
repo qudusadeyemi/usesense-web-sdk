@@ -86,8 +86,7 @@ export { flows, FlowRunner, createFlowsClient, FlowError } from './flows';
 export {
   resolveTheme, mergeAppearance, injectBrandFonts, flowThemeToEngineTheme, LIGHT_THEME, DARK_THEME,
   collectDeviceBinding, deviceBindingFrom, waitForForeground, deviceSignalsNeedsReload,
-  DEVICE_SIGNALS_CAPABILITY, FLOW_RUNNER_CAPABILITIES, LOCATION_CAPABILITY,
-  ADDRESS_CAPABILITY, CHECK_IN_CAPABILITY, DOOR_PHOTO_CAPABILITY, VISIT_CAPABILITY,
+  DEVICE_SIGNALS_CAPABILITY, FLOW_RUNNER_CAPABILITIES, runnerCapabilities,
 } from './flows';
 export type {
   FlowTheme, ThemePreference, FlowAppearance, AppearanceColors, AppearanceTypography, AppearanceShape,
@@ -100,7 +99,8 @@ export type {
   FormField, FormFieldError, FormFieldType,
   InfoAction, InfoBullet, InfoBulletIcon, InfoCta, InfoSecondaryCta,
   PendingAction, RunFlowOptions, AppearanceCapture,
-  CheckInLinkOptions, CheckInLinkResult, SubjectAddress, VisitBand, VisitConfig, VisionResult, VisionClass,
+  SubjectAddress, VisitBand, VisitConfig,
+  FlowRunnerExtension, FlowRunExtension, FlowRunHost, FlowRenderContext, FlowExtensionScreen, FlowEndAction,
 } from './flows';
 
 // ── Silent device check (Your KYC) ──────────────────────────────────────

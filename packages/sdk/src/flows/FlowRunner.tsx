@@ -12,43 +12,31 @@
  * Presentation is driven by a warm-neutral theme (theme.ts) that mirrors the
  * hosted page's design tokens and supports light + dark. Every presentational
  * component reads the active FlowTheme from context.
+ *
+ * Optional capture kinds (the Human at Address kinds of
+ * `@usesense/web-sdk/address`) are rendered by registered runner extensions
+ * (extension.ts), asked before the core surfaces.
  */
 
 import { FacePrimerBody, PrimerFrame, FACE_PRIMER_COPY } from '../components/FacePrimer';
 import { collectCaptureSourceEvidence, type CaptureSourceEvidence } from '../capture/capture-source';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { VerificationCaptureEngine } from '../components/VerificationCaptureEngine';
 import type { CaptureSessionData } from '../types';
 import { createFlowsClient } from './client';
 import { collectDeviceBinding, deviceSignalsNeedsReload, waitForForeground } from './device-signals';
 import { collectWebIntegritySignals } from '../capture/web-integrity';
-import {
-  buildLocationInputs, canRetryLocation, initialLocationState, queryLocationPermission, readLocationEnv, sampleBestFix, statusFor,
-  type LocationEnv, type LocationState, type PositionFix,
-} from './location';
-import { FRONTAGE_DOCUMENT_TYPE, FRONTAGE_SUBMIT_WAIT_MS, frontageCaptureMethod, prepareFrontagePhoto } from './frontage';
-import { FlowError, type CheckInOutcome, type CameraFacing, type CaptureHints, type FlowRunResult, type FlowRunView, type FormField, type IdTypeOption, type InfoAction, type InfoBulletIcon, type PendingAction, type RunFlowOptions } from './types';
+import { FlowError, type CameraFacing, type CaptureHints, type FlowRunResult, type FlowRunView, type FormField, type IdTypeOption, type InfoAction, type InfoBulletIcon, type PendingAction, type RunFlowOptions } from './types';
 import { assessDocumentFrame, DEFAULT_DOCUMENT_THRESHOLDS, guidanceFor, isCaptureReady } from './capture-quality';
 import { documentUploadPlan, pdfFirstPageToJpegBase64 } from './pdf';
 import { injectBrandFonts, mergeAppearance, useFlowTheme, type FlowAppearance } from './theme';
 import { mergeCopy, txt, type FlowCopy } from './copy';
 import { codeFirstBranding } from './run-branding';
-import { endScreenCopy, endScreenKind, isSettled, isStepRefusal, resultFor, stepRefusedText, unsupportedStepCopy } from './run-state';
+import { endScreenCopy, endScreenKind, isSettled, resultFor, unsupportedStepCopy } from './run-state';
 import { apiV1Base } from '../utils/api-base';
-import { createAddressRunClient, type AddressRunClient } from './address-client';
-import type { AddressDraft } from './address';
-import { AddressSurface } from './AddressSurface';
-import { CheckInSurface } from './CheckInSurface';
-import { DoorSurface, type DoorUploadResult } from './DoorSurface';
-import { readVision, shopFrontRetakeText, visionBlurredText, visionRefusal, visionRefusalText, visionSeenText } from './vision';
-import { DOOR_DOCUMENT_TYPE, doorPhotoLimits } from './door';
-import { VisitBookedSurface, VisitSurface } from './VisitSurface';
-import { DisputeSurface } from './DisputeSurface';
-import { disputeClaimFor } from './dispute';
-import { placeWordFor, visitWaitFor, type VisitDraft, type VisitWait } from './visit';
-import { buildCheckInBody, checkInOutcomeCopy, type CheckInBurst } from './check-in';
+import { flowRunnerExtensions, type FlowEndAction, type FlowExtensionScreen, type FlowRenderContext, type FlowRunExtension, type FlowRunHost } from './extension';
 import {
-  Centered, CopyCtx, FieldRow, primerTokens, PrimaryButton, ResultFocus, SecondaryButton, Spinner, ThemeCtx, humanise, normaliseField, useCopy, useTheme, validateFieldValue,
+  Centered, CopyCtx, FieldRow, primerTokens, PrimaryButton, SecondaryButton, Spinner, ThemeCtx, humanise, normaliseField, useCopy, useTheme, validateFieldValue,
 } from './ui';
 
 
@@ -58,10 +46,17 @@ export interface FlowRunnerProps {
   onError: (error: FlowError) => void;
 }
 
+/** The first non-null answer of the run extensions. */
+function firstOf<T>(runs: FlowRunExtension[], pick: (r: FlowRunExtension) => T | null | undefined): T | null {
+  for (const r of runs) {
+    const v = pick(r);
+    if (v !== null && v !== undefined) return v;
+  }
+  return null;
+}
+
 export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
   const clientRef = useRef(createFlowsClient(options));
-  // The run-scoped address routes (reference data, consents).
-  const addressApiRef = useRef<AddressRunClient>(createAddressRunClient(options));
   const [view, setView] = useState<FlowRunView | null>(null);
   const [busy, setBusy] = useState(false);
   // Contextual copy shown under the full-page spinner while busy. Set alongside
@@ -73,27 +68,8 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
   // Per-field server validation errors from the last advance(). Cleared on the
   // next success so a recovered form does not show stale highlights.
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  // What the person had entered on a location step when it was submitted.
-  // Kept up here, above the busy switch: the surface unmounts for the loading
-  // screen, and a server `invalid_input` brings the same step back. Without
-  // this the descriptors, the fix and the photo would all be lost for one bad
-  // field. Cleared as soon as an advance succeeds.
-  const locationDraftRef = useRef<{ stepKey: string; draft: LocationDraft } | null>(null);
-  // The same for an address step, for the same reason.
-  const addressDraftRef = useRef<{ stepKey: string; draft: AddressDraft } | null>(null);
-  // The same for a visit step. It holds the phone number only in memory,
-  // and only until the next advance succeeds.
-  const visitDraftRef = useRef<{ stepKey: string; draft: VisitDraft } | null>(null);
-  // The burst of a check-in whose selfie is running: set when the check-in
-  // starts its face capture, read when the capture completes.
-  const checkInBurstRef = useRef<CheckInBurst | null>(null);
-  // What the server decided for the check-in just submitted (`check_in` on
-  // the advance response): shown once, before whatever comes next.
-  const [checkInOutcome, setCheckInOutcome] = useState<CheckInOutcome | null>(null);
-  // A check-in or door submit the server refused (a bad burst, no session, a
-  // busy or ended window): shown on the step it belongs to after a re-read,
-  // instead of ending the run.
-  const [stepNotice, setStepNotice] = useState<{ stepKey: string; text: string } | null>(null);
+  // Bumped by an extension that changed its own state (FlowRunHost.rerender).
+  const [, setTick] = useState(0);
   // The view as of the last render, for the advance callback.
   const viewRef = useRef<FlowRunView | null>(null);
   viewRef.current = view;
@@ -128,35 +104,42 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
     onError(err instanceof FlowError ? err : new FlowError('unknown', err instanceof Error ? err.message : txt(copyRef.current?.errors?.generic, 'Unknown error')));
   }, [onError]);
 
+  // The registered extensions' side of this run, created once with a host
+  // that always reaches the latest callbacks.
+  const extRunsRef = useRef<FlowRunExtension[] | null>(null);
+  const hostImplRef = useRef<{ advance: FlowRunHost['advance']; fail: FlowRunHost['fail']; startFace: FlowRunHost['startFace'] } | null>(null);
+  if (!extRunsRef.current) {
+    const host: FlowRunHost = {
+      options,
+      client: clientRef.current,
+      advance: (inputs) => hostImplRef.current!.advance(inputs),
+      cancelRun: () => { void clientRef.current.cancel().then(setView).catch((e) => hostImplRef.current!.fail(e)); },
+      setView: (v) => setView(v),
+      fail: (e) => hostImplRef.current!.fail(e),
+      finish: (v) => onResult(resultFor(v)),
+      startFace: (toolId, purpose) => hostImplRef.current!.startFace(toolId, purpose),
+      rerender: () => setTick((n) => n + 1),
+      copy: () => copyRef.current,
+    };
+    extRunsRef.current = flowRunnerExtensions().map((ext) => ext.createRun(host));
+  }
+  const extRuns = extRunsRef.current;
+
   const advance = useCallback(async (inputs: Record<string, unknown> = {}) => {
     setBusyMessage(txt(copyRef.current?.loading?.verifying, 'Verifying'));
     setBusySubtitle('This only takes a moment.');
     setBusy(true);
     try {
       const next = await clientRef.current.advance(inputs);
-      if (next.check_in && typeof next.check_in.message_key === 'string') setCheckInOutcome(next.check_in);
-      locationDraftRef.current = null;
-      addressDraftRef.current = null;
-      visitDraftRef.current = null;
-      // DR-19: the last photo of a shop did not show the shop front. Nothing
-      // counted; the step asks again, with the reason on it.
-      const retake = next.door?.outcome === 'retake';
-      setStepNotice(retake ? { stepKey: next.flowRun.cursorStepId ?? '', text: shopFrontRetakeText(copyRef.current?.door) } : null);
+      for (const r of extRuns) r.onAdvanced?.(next);
       setView(next);
       setFieldErrors({});
     } catch (e) {
-      // A refused check-in or door submit is the step's to show, not the
-      // run's end: re-read the run and say so on whatever step it is at.
+      // An extension may own the failure of its own step (a refused check-in
+      // is shown on the step after a re-read, not as the run's end).
       const pending = viewRef.current?.flowRun.pendingAction;
-      if (pending?.kind === 'capture' && (pending.capture === 'check_in' || pending.capture === 'door') && isStepRefusal(e)) {
-        try {
-          const fresh = await clientRef.current.get();
-          setStepNotice({ stepKey: fresh.flowRun.cursorStepId ?? '', text: stepRefusedText(e, copyRef.current) });
-          setView(fresh);
-        } catch (e2) {
-          fail(e2);
-        }
-        return;
+      for (const r of extRuns) {
+        if (r.onAdvanceError && await r.onAdvanceError(e, pending)) return;
       }
       // Server form validation: surface per-field errors inline instead of
       // terminating the run via onError. Other FlowErrors propagate.
@@ -170,7 +153,32 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
     } finally {
       setBusy(false);
     }
-  }, [fail]);
+  }, [fail, extRuns]);
+
+  // Start a face capture: init-session, then the engine. `purpose` is an
+  // extension's (the address entry's check-in sends `check_in`).
+  const startFace = useCallback(async (toolId?: string, purpose?: string) => {
+    setBusy(true);
+    try {
+      // Same-device proof for a Device Trust check earlier in the run (never blocks).
+      const deviceBinding = await collectDeviceBinding(collectWebIntegritySignals);
+      const s = purpose
+        ? await clientRef.current.initSession(toolId, deviceBinding, purpose)
+        : await clientRef.current.initSession(toolId, deviceBinding);
+      setCaptureSession({
+        session_id: s.session_id, session_token: s.session_token, nonce: s.nonce,
+        policy: s.policy as CaptureSessionData['policy'],
+        upload: s.upload as CaptureSessionData['upload'],
+        geometric_coherence: (s.geometric_coherence as CaptureSessionData['geometric_coherence']) ?? null,
+        // Passed through as sent; the capture engine decodes it.
+        evidence: (s.evidence as CaptureSessionData['evidence']) ?? null,
+      });
+    } catch (e) {
+      for (const r of extRuns) r.onFaceEnded?.();
+      fail(e);
+    } finally { setBusy(false); }
+  }, [fail, extRuns]);
+  hostImplRef.current = { advance, fail, startFace: (toolId, purpose) => void startFace(toolId, purpose) };
 
   // Initial state load + auto-start if the run was just created.
   useEffect(() => {
@@ -235,16 +243,10 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
         captureSession={captureSession}
         options={options}
         fieldErrors={fieldErrors}
-        locationDraftRef={locationDraftRef}
-        addressDraftRef={addressDraftRef}
-        visitDraftRef={visitDraftRef}
-        checkInBurstRef={checkInBurstRef}
-        checkInOutcome={checkInOutcome}
-        stepNotice={stepNotice}
-        onCheckInOutcomeSeen={() => setCheckInOutcome(null)}
-        addressApi={addressApiRef.current}
+        extRuns={extRuns}
         clientRef={clientRef}
         advance={advance}
+        startFace={startFace}
         fail={fail}
         setView={setView}
         setBusy={setBusy}
@@ -262,8 +264,8 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
 // the early returns). Pure presentation + the existing handler wiring; no
 // control-flow changes from the original FlowRunner.
 function RunnerBody({
-  view, busy, busyMessage, busySubtitle, captureSession, options, fieldErrors, locationDraftRef, addressDraftRef, visitDraftRef, addressApi, checkInBurstRef, checkInOutcome, stepNotice, onCheckInOutcomeSeen,
-  clientRef, advance, fail, setView, setBusy, setBusyMessage, setBusySubtitle, setCaptureSession, onResult,
+  view, busy, busyMessage, busySubtitle, captureSession, options, fieldErrors, extRuns,
+  clientRef, advance, startFace, fail, setView, setBusy, setBusyMessage, setBusySubtitle, setCaptureSession, onResult,
 }: {
   view: FlowRunView | null;
   busy: boolean;
@@ -272,16 +274,10 @@ function RunnerBody({
   captureSession: CaptureSessionData | null;
   options: RunFlowOptions;
   fieldErrors: Record<string, string>;
-  locationDraftRef: React.MutableRefObject<{ stepKey: string; draft: LocationDraft } | null>;
-  addressDraftRef: React.MutableRefObject<{ stepKey: string; draft: AddressDraft } | null>;
-  visitDraftRef: React.MutableRefObject<{ stepKey: string; draft: VisitDraft } | null>;
-  addressApi: AddressRunClient;
-  checkInBurstRef: React.MutableRefObject<CheckInBurst | null>;
-  checkInOutcome: CheckInOutcome | null;
-  stepNotice: { stepKey: string; text: string } | null;
-  onCheckInOutcomeSeen: () => void;
+  extRuns: FlowRunExtension[];
   clientRef: React.MutableRefObject<ReturnType<typeof createFlowsClient>>;
   advance: (inputs?: Record<string, unknown>) => Promise<void>;
+  startFace: (toolId?: string, purpose?: string) => Promise<void>;
   fail: (err: unknown) => void;
   setView: React.Dispatch<React.SetStateAction<FlowRunView | null>>;
   setBusy: React.Dispatch<React.SetStateAction<boolean>>;
@@ -292,53 +288,33 @@ function RunnerBody({
 }) {
   const t = useTheme();
   const copy = useCopy();
-  // "This is wrong" open on the end screen (15.5).
-  const [disputing, setDisputing] = useState(false);
   if (!view) return <LoadingScreen primary={t.primary} title={txt(copy?.loading?.default, 'Loading')} />;
 
   // Code first (BRAND-v1): the developer's logo and name over the dashboard's.
   const brand = codeFirstBranding(view.branding, options);
   const primary = t.primary;
+  // A draft belongs to the step it was entered on, and to no other.
+  const stepKey = view.flowRun.cursorStepId ?? '';
+  const ctx: FlowRenderContext = {
+    view, stepKey, primary, busy, fieldErrors, copy, operatorName: brand?.display_name,
+    onUnsupported: () => fail(new FlowError('unsupported_action', `Unsupported pendingAction.kind: ${view.flowRun.pendingAction?.kind}`)),
+  };
+  const framed = (screen: FlowExtensionScreen) => <Frame brand={brand} onCancel={screen.onCancel}>{screen.body}</Frame>;
 
-  // A check-in just submitted: its result first, in the server's words with
-  // the SDK-44 rule (received and reviewed, never passed), then on.
-  if (checkInOutcome && !busy) {
-    const o = checkInOutcomeCopy(checkInOutcome.result, checkInOutcome.message_key, copy?.checkIn);
-    return (
-      // Cancel means what it means on every other screen: cancel the run.
-      // Continue is the way on.
-      <Frame brand={brand} onCancel={() => {
-        onCheckInOutcomeSeen();
-        void clientRef.current.cancel().then(setView).catch(fail);
-        options.onCancel?.();
-      }}>
-        <ResultFocus title={o.title} subtitle={o.body}>
-          <PrimaryButton color={primary} onClick={onCheckInOutcomeSeen}>{txt(copy?.buttons?.continue, 'Continue')}</PrimaryButton>
-        </ResultFocus>
-      </Frame>
-    );
-  }
+  // An extension's screen that comes first (the address entry shows a
+  // check-in's result here before whatever comes next).
+  const interstitial = firstOf(extRuns, (r) => r.renderInterstitial?.(ctx));
+  if (interstitial) return framed(interstitial);
 
   // A settled run (terminal, or held for review) shows its end screen, and
   // the result goes back when the person taps Done, as on iOS and Android.
   // It used to go back the moment the run settled, which unmounted the
   // runner before "Under review" or "You're verified" could be seen.
   if (isSettled(view)) {
-    const claimId = disputeClaimFor(view);
-    if (disputing && claimId) {
-      return (
-        <Frame brand={brand} onCancel={() => setDisputing(false)}>
-          <DisputeSurface
-            color={primary}
-            operator={brand?.display_name}
-            onSend={(body) => addressApi.openDispute({ claim_id: claimId, ...body })}
-            onDone={() => onResult(resultFor(view))}
-            onBack={() => setDisputing(false)}
-          />
-        </Frame>
-      );
-    }
-    return <TerminalScreen view={view} brand={brand} primary={primary} onDone={() => onResult(resultFor(view))} onDispute={claimId ? () => setDisputing(true) : undefined} />;
+    const settled = firstOf(extRuns, (r) => r.renderSettled?.(ctx));
+    if (settled) return framed(settled);
+    const extra = firstOf(extRuns, (r) => r.endScreenAction?.(ctx));
+    return <TerminalScreen view={view} brand={brand} primary={primary} onDone={() => onResult(resultFor(view))} extraAction={extra ?? undefined} />;
   }
 
   // Face capture: hand off to the existing engine; advance with the produced refs.
@@ -360,24 +336,25 @@ function RunnerBody({
         // (their capture screen reports userCancelled and the runner cancels).
         onCancel={() => {
           setCaptureSession(null);
-          checkInBurstRef.current = null;
+          for (const r of extRuns) r.onFaceEnded?.();
           void clientRef.current.cancel().then(setView).catch(fail);
           options.onCancel?.();
         }}
         onComplete={(result) => {
           const identityId = (result as { identity_id?: string }).identity_id;
           setCaptureSession(null);
-          // A check-in's selfie: submit the burst with the face session
-          // (spec 16.3). Every other face capture advances as before.
-          const burst = checkInBurstRef.current;
-          if (burst) {
-            checkInBurstRef.current = null;
-            void advance(buildCheckInBody(burst, captureSession.session_id));
-            return;
+          // An extension's face capture (a check-in's selfie) submits its own
+          // body. Every other face capture advances as before.
+          for (const r of extRuns) {
+            if (r.onFaceComplete?.(captureSession.session_id, identityId)) return;
           }
           void advance({ sessionId: captureSession.session_id, identityId });
         }}
-        onError={(msg) => { setCaptureSession(null); checkInBurstRef.current = null; fail(new FlowError('provider_unavailable', msg)); }}
+        onError={(msg) => {
+          setCaptureSession(null);
+          for (const r of extRuns) r.onFaceEnded?.();
+          fail(new FlowError('provider_unavailable', msg));
+        }}
       />
     );
   }
@@ -388,69 +365,22 @@ function RunnerBody({
   if (action.kind === 'capture' && action.capture === 'device') {
     return <LoadingScreen primary={primary} brand={brand} title="Checking your device" subtitle="This only takes a moment." />;
   }
-  // A draft belongs to the step it was entered on, and to no other.
-  const stepKey = view.flowRun.cursorStepId ?? '';
+  // A registered extension renders its own kinds (and may take over a core
+  // one, as the address entry does for the waiting screen of a booked visit).
+  const extSurface = firstOf(extRuns, (r) => r.renderAction?.(action, ctx));
 
   return (
     <Frame brand={brand} onCancel={() => {
       void clientRef.current.cancel().then(setView).catch(fail);
       options.onCancel?.();
     }}>
-      <Surface
+      {extSurface ?? <Surface
         action={action}
         primary={primary}
         busy={busy}
         fieldErrors={fieldErrors}
-        stepKey={stepKey}
-        notice={stepNotice?.stepKey === stepKey ? stepNotice.text : undefined}
-        locationDraft={locationDraftRef.current?.stepKey === stepKey ? locationDraftRef.current.draft : undefined}
-        onLocationDraft={(draft) => { locationDraftRef.current = { stepKey, draft }; }}
-        addressDraft={addressDraftRef.current?.stepKey === stepKey ? addressDraftRef.current.draft : undefined}
-        onAddressDraft={(draft) => { addressDraftRef.current = { stepKey, draft }; }}
-        visitDraft={visitDraftRef.current?.stepKey === stepKey ? visitDraftRef.current.draft : undefined}
-        onVisitDraft={(draft) => { visitDraftRef.current = { stepKey, draft }; }}
-        visitWait={visitWaitFor(view)}
-        placeWord={placeWordFor(view) ?? undefined}
-        addressApi={addressApi}
-        // The photo of the building on a location step. Deliberately not the
-        // document path below: no loading screen, no advance, and a failure
-        // is the surface's to report, never the run's.
-        onUploadFrontage={async (data, captureMethod) => {
-          const r = await clientRef.current.uploadDocument({
-            data, mimeType: 'image/jpeg', side: 'single', documentType: FRONTAGE_DOCUMENT_TYPE, captureMethod,
-          });
-          if (r.status === 'failed' || !r.document_id) throw new FlowError('unknown', r.message ?? 'The photo was not stored');
-          return { documentId: r.document_id, vision: readVision(r.vision) };
-        }}
-        // A door photo: stored on its own, like the frontage photo, as each
-        // shutter is pressed. The step advances once with the stored ids.
-        onUploadDoor={async (data) => {
-          const r = await clientRef.current.uploadDocument({
-            data, mimeType: 'image/jpeg', side: 'single', documentType: DOOR_DOCUMENT_TYPE, captureMethod: 'camera',
-          });
-          if (r.status === 'failed' || !r.document_id) throw new FlowError('unknown', r.message ?? 'The photo was not stored');
-          return { documentId: r.document_id, vision: readVision(r.vision) };
-        }}
         onCancel={() => void clientRef.current.cancel().then(setView).catch(fail)}
-        onStartFace={async (toolId, checkInBurst) => {
-          setBusy(true);
-          checkInBurstRef.current = checkInBurst ?? null;
-          try {
-            // Same-device proof for a Device Trust check earlier in the run (never blocks).
-            const deviceBinding = await collectDeviceBinding(collectWebIntegritySignals);
-            const s = checkInBurst
-              ? await clientRef.current.initSession(toolId, deviceBinding, 'check_in')
-              : await clientRef.current.initSession(toolId, deviceBinding);
-            setCaptureSession({
-              session_id: s.session_id, session_token: s.session_token, nonce: s.nonce,
-              policy: s.policy as CaptureSessionData['policy'],
-              upload: s.upload as CaptureSessionData['upload'],
-              geometric_coherence: (s.geometric_coherence as CaptureSessionData['geometric_coherence']) ?? null,
-              // Passed through as sent; the capture engine decodes it.
-              evidence: (s.evidence as CaptureSessionData['evidence']) ?? null,
-            });
-          } catch (e) { checkInBurstRef.current = null; fail(e); } finally { setBusy(false); }
-        }}
+        onStartFace={(toolId) => void startFace(toolId)}
         onSubmitForm={(values) => void advance(values)}
         onSubmitConsent={() => void advance()}
         documentCaptureSurface={options.mode === 'hosted' ? 'hosted_flow_document_camera' : 'sdk_flow_document_camera'}
@@ -483,9 +413,9 @@ function RunnerBody({
             await advance({ document_id: r.document_id });
           } catch (e) { fail(e); } finally { setBusy(false); }
         }}
-        onUnsupported={() => fail(new FlowError('unsupported_action', `Unsupported pendingAction.kind: ${action.kind}`))}
+        onUnsupported={ctx.onUnsupported}
         onRetry={() => void clientRef.current.get().then(setView).catch(fail)}
-      />
+      />}
     </Frame>
   );
 }
@@ -497,31 +427,7 @@ interface SurfaceProps {
   primary: string;
   busy: boolean;
   fieldErrors: Record<string, string>;
-  /** The run's current step, so per-step state never leaks into the next one. */
-  stepKey: string;
-  /** Why the server refused the last check-in or door submit on this step. */
-  notice?: string;
-  /** What was entered on this location step before a rejected submit. */
-  locationDraft?: LocationDraft;
-  onLocationDraft: (draft: LocationDraft) => void;
-  /** What was entered on this address step before a rejected submit. */
-  addressDraft?: AddressDraft;
-  onAddressDraft: (draft: AddressDraft) => void;
-  /** What was entered on this visit step before a rejected submit. */
-  visitDraft?: VisitDraft;
-  onVisitDraft: (draft: VisitDraft) => void;
-  /** The visit the run waits on, when the server serves its waiting screen for one. */
-  visitWait: VisitWait | null;
-  /** "home" or "shop", from the run's address step. */
-  placeWord?: string;
-  /** The run-scoped address routes. */
-  addressApi: AddressRunClient;
-  /** Store a location step's frontage photo (base64 JPEG); resolves to its document id. */
-  onUploadFrontage: (base64: string, captureMethod: 'camera' | 'upload') => Promise<string | DoorUploadResult>;
-  /** Store one door photo (base64 JPEG, from the live camera); resolves to its document id and the vision result. */
-  onUploadDoor: (base64: string) => Promise<DoorUploadResult>;
-  /** Start a face capture; with a burst, it is a check-in's selfie. */
-  onStartFace: (toolId?: string, checkInBurst?: CheckInBurst) => void;
+  onStartFace: (toolId?: string) => void;
   onSubmitForm: (values: Record<string, unknown>) => void;
   onSubmitConsent: () => void;
   onUploadDocument: (base64: string, mimeType: string, documentType?: string, captureMethod?: 'camera' | 'upload', captureSource?: CaptureSourceEvidence | null) => void;
@@ -541,73 +447,6 @@ function Surface(props: SurfaceProps) {
   if (action.kind === 'capture' && action.capture === 'form') {
     return <FormSurface fields={action.fields} color={props.primary} busy={props.busy} serverErrors={props.fieldErrors} onSubmit={props.onSubmitForm} />;
   }
-  if (action.kind === 'capture' && action.capture === 'location') {
-    return <LocationSurface
-      key={props.stepKey}
-      action={action}
-      color={props.primary}
-      busy={props.busy}
-      serverErrors={props.fieldErrors}
-      draft={props.locationDraft}
-      onDraft={props.onLocationDraft}
-      onUploadFrontage={props.onUploadFrontage}
-      onSubmit={props.onSubmitForm}
-    />;
-  }
-  if (action.kind === 'capture' && action.capture === 'address') {
-    return <AddressSurface
-      key={props.stepKey}
-      action={action}
-      color={props.primary}
-      busy={props.busy}
-      serverErrors={props.fieldErrors}
-      draft={props.addressDraft}
-      onDraft={props.onAddressDraft}
-      api={props.addressApi}
-      onSubmit={props.onSubmitForm}
-      onUnsupported={props.onUnsupported}
-    />;
-  }
-  if (action.kind === 'capture' && action.capture === 'check_in') {
-    return <CheckInSurface
-      key={props.stepKey}
-      color={props.primary}
-      busy={props.busy}
-      api={props.addressApi}
-      notice={props.notice}
-      subjectAddress={action.subject_address}
-      operatorName={action.operator_name}
-      onStartFace={(burst) => props.onStartFace(action.toolId, burst)}
-    />;
-  }
-  if (action.kind === 'capture' && action.capture === 'door') {
-    const limits = doorPhotoLimits(action);
-    return <DoorSurface
-      key={props.stepKey}
-      minPhotos={limits.min}
-      maxPhotos={limits.max}
-      color={props.primary}
-      busy={props.busy}
-      api={props.addressApi}
-      notice={props.notice}
-      onUpload={props.onUploadDoor}
-      onSubmit={props.onSubmitForm}
-    />;
-  }
-  if (action.kind === 'capture' && action.capture === 'visit') {
-    return <VisitSurface
-      key={props.stepKey}
-      action={action}
-      color={props.primary}
-      busy={props.busy}
-      serverErrors={props.fieldErrors}
-      api={props.addressApi}
-      draft={props.visitDraft}
-      onDraft={props.onVisitDraft}
-      placeWord={props.placeWord}
-      onSubmit={props.onSubmitForm}
-    />;
-  }
   if (action.kind === 'capture' && action.capture === 'id_number') {
     return <IdNumberSurface idTypes={action.idTypes ?? []} color={props.primary} busy={props.busy} onSubmit={props.onSubmitForm} />;
   }
@@ -624,19 +463,16 @@ function Surface(props: SurfaceProps) {
       onUpload={props.onUploadDocument}
     />;
   }
-  // The run waits on a booked visit: the booked screen, in place of the
-  // server's generic waiting screen. Its button is the same advance.
-  if (action.kind === 'info' && props.visitWait) {
-    return <VisitBookedSurface wait={props.visitWait} color={props.primary} busy={props.busy} onCheckAgain={props.onSubmitConsent} changeApi={props.addressApi} />;
-  }
   if (action.kind === 'info') {
     return <InfoSurface action={action} color={props.primary} busy={props.busy} onAdvance={props.onSubmitConsent} onCancel={props.onCancel} />;
   }
   if (action.kind === 'redirect_to_consent') {
     return <ConsentSurface consentUrl={action.consentUrl} color={props.primary} busy={props.busy} onConfirm={props.onSubmitConsent} />;
   }
-  // A kind this SDK version does not know: report it once (per the spec) and
-  // show a retry screen rather than nothing.
+  // A kind this SDK version does not know, or an optional kind (location,
+  // address, check-in, door, visit, observation) whose entry point is not
+  // registered: report it once (per the spec) and show a retry screen rather
+  // than nothing.
   return <UnsupportedSurface kind={(action as { kind?: string }).kind} color={props.primary} onReport={props.onUnsupported} onRetry={props.onRetry} />;
 }
 
@@ -674,520 +510,6 @@ function FacePrimer({ color, busy, onStart }: { color: string; busy: boolean; on
 }
 
 
-/** What a location step holds when it is submitted: see LocationSurface. */
-export interface LocationDraft {
-  /** Descriptor values, as typed. */
-  values: Record<string, string | boolean>;
-  /** The best fix held, whether or not it was sent. */
-  fix: PositionFix | null;
-  /** The state the screen was in. */
-  state: LocationState;
-  /** Id of the frontage photo, once it has uploaded. */
-  frontageDocumentId?: string | null;
-  /** Whether Continue has already asked for the frontage photo once. */
-  frontageAsked?: boolean;
-}
-
-/** Where the frontage photo is: not added, on its way, stored, or not stored. */
-export type FrontageStatus = 'idle' | 'uploading' | 'done' | 'failed';
-
-/**
- * Location capture: one foreground reading (the "here now" burst).
- *
- * The governing rule is that this surface NEVER traps the person. A denied
- * permission, a device that cannot get a fix, a browser with no geolocation,
- * a page that is not secure: every one of those still submits and continues,
- * without coordinates. So the continue button is never disabled by the
- * location state.
- *
- * The browser's permission prompt is never the first thing the person sees,
- * and the Geolocation API is never called before they press "Share my
- * location": not even when the permission is already granted. A permission
- * already denied says so and does not ask again. Once a fix is held, sending
- * it is still a choice: "Continue without location" stays on offer.
- *
- * Pressing Enter in a descriptor field never shares, skips or cuts a sample
- * short. Before the person has chosen, and while sampling, only the buttons
- * move the step on.
- *
- * The runner swaps this surface for the loading screen while it submits, so
- * the surface hands over a `draft` of what was entered (`onDraft`) just
- * before `onSubmit`. If the server rejects a field the same step comes back
- * and the draft is restored: the descriptors, the fix and the state it was
- * in, so one bad field never costs the person their location.
- *
- * When the step asks for a frontage photo (`requireFrontagePhoto`) the screen
- * offers one row for it. The photo is downscaled, uploaded on its own through
- * `onUploadFrontage` and its id sent as `frontage_document_id`. It has its
- * own status line and never touches the location's. Continue asks for it
- * once and then lets the person through without it; a Continue pressed while
- * the upload is in flight waits for it, up to FRONTAGE_SUBMIT_WAIT_MS.
- *
- * `env` is the browser seam (geolocation, secure context, permissions) and
- * `preparePhoto` the image seam (decode, downscale, encode), for tests.
- */
-export function LocationSurface({ action, color, busy, serverErrors, onSubmit, draft, onDraft, onUploadFrontage, preparePhoto, env }: {
-  action: Extract<PendingAction, { kind: 'capture'; capture: 'location' }>;
-  color: string; busy: boolean;
-  serverErrors: Record<string, string>;
-  onSubmit: (values: Record<string, string | number | boolean>) => void;
-  draft?: LocationDraft;
-  onDraft?: (draft: LocationDraft) => void;
-  /** Store the photo (base64 JPEG) and resolve to its document id. Without it no photo is offered. */
-  onUploadFrontage?: (base64: string, captureMethod: 'camera' | 'upload') => Promise<string | DoorUploadResult>;
-  preparePhoto?: (file: Blob) => Promise<string>;
-  env?: LocationEnv;
-}) {
-  const envRef = useRef<LocationEnv | null>(null);
-  if (!envRef.current) envRef.current = env ?? readLocationEnv();
-  const normalised = useMemo(() => (action.descriptorFields ?? []).map(normaliseField), [action.descriptorFields]);
-  const [values, setValues] = useState<Record<string, string | boolean>>(() => {
-    const out: Record<string, string | boolean> = {};
-    for (const f of normalised) {
-      if (f.initial !== undefined) out[f.key] = typeof f.initial === 'boolean' ? f.initial : String(f.initial);
-      else out[f.key] = f.type === 'checkbox' ? false : '';
-    }
-    return draft ? { ...out, ...draft.values } : out;
-  });
-  const [clientErrors, setClientErrors] = useState<Record<string, string>>({});
-  const [state, setState] = useState<LocationState>(() => {
-    const initial = initialLocationState(envRef.current!);
-    if (!draft) return initial;
-    // A fix that came back is held. A sample that was still running was
-    // stopped by the submit, so without a fix the person is asked afresh.
-    if (draft.fix) return 'ready';
-    return draft.state === 'acquiring' || draft.state === 'ready' ? initial : draft.state;
-  });
-  const [fix, setFix] = useState<PositionFix | null>(draft?.fix ?? null);
-  const stateRef = useRef(state);
-  stateRef.current = state;
-  const samplerRef = useRef<{ cancel: () => void } | null>(null);
-  const headingRef = useRef<HTMLHeadingElement>(null);
-  const statusRef = useRef<HTMLDivElement>(null);
-  const formRef = useRef<HTMLFormElement>(null);
-  // Set when a failed validation should move focus to the first invalid field.
-  const focusInvalidRef = useRef(false);
-  // Set when the person pressed a button that is about to leave the screen
-  // (share, try again), so focus moves to the status line instead of being
-  // dropped. Never set by a background change: that would pull focus out of
-  // a field they are typing in.
-  const focusStatusRef = useRef(false);
-  const actionRef = useRef(action);
-  actionRef.current = action;
-  const fixRef = useRef(fix);
-  fixRef.current = fix;
-
-  // The frontage photo. The id and the upload in flight live in refs because
-  // Continue reads them after an await; the status is what the row shows.
-  const offerFrontage = action.requireFrontagePhoto === true && onUploadFrontage !== undefined;
-  const [frontageStatus, setFrontageStatus] = useState<FrontageStatus>(draft?.frontageDocumentId ? 'done' : 'idle');
-  const [frontageAsked, setFrontageAsked] = useState(draft?.frontageAsked === true);
-  // The vision check's line for the photo: what it saw, or why it refused it.
-  const [frontageNote, setFrontageNote] = useState<string | null>(null);
-  const visionCopy = useCopy();
-  const copyRef = useRef(visionCopy);
-  copyRef.current = visionCopy;
-  const frontageAskedRef = useRef(frontageAsked);
-  const frontageIdRef = useRef<string | null>(draft?.frontageDocumentId ?? null);
-  // Resolves to the document id, or null when the photo could not be stored.
-  const frontageUploadRef = useRef<Promise<string | null> | null>(null);
-  const frontageGenRef = useRef(0);
-  const frontageButtonRef = useRef<HTMLButtonElement>(null);
-  const pickerOpenedAtRef = useRef<number | undefined>(undefined);
-  // True while Continue is waiting on an upload: the screen is held like a submit.
-  const [waiting, setWaiting] = useState(false);
-  const waitingRef = useRef(false);
-  const mountedRef = useRef(false);
-  useEffect(() => {
-    mountedRef.current = true;
-    // After this the step has changed: a late upload must not touch anything.
-    return () => { mountedRef.current = false; };
-  }, []);
-
-  const askForFrontage = () => {
-    frontageAskedRef.current = true;
-    setFrontageAsked(true);
-    // The button is described by its hint, so focusing it reads the ask out.
-    frontageButtonRef.current?.focus();
-  };
-
-  const pickFrontage = (file: File, captureSupported: boolean) => {
-    if (!onUploadFrontage || frontageUploadRef.current) return;
-    const gen = ++frontageGenRef.current;
-    const captureMethod = frontageCaptureMethod({
-      captureSupported, fileLastModified: file.lastModified, pickerOpenedAt: pickerOpenedAtRef.current,
-    });
-    frontageIdRef.current = null;
-    setFrontageStatus('uploading');
-    setFrontageNote(null);
-    // What the vision check said about this photo: what it saw, or why it refused it.
-    let note: string | null = null;
-    const upload: Promise<string | null> = (async () => {
-      try {
-        const base64 = await (preparePhoto ?? prepareFrontagePhoto)(file);
-        const r = await onUploadFrontage(base64, captureMethod);
-        if (typeof r === 'string') return r || null;
-        note = [visionSeenText(r.vision, copyRef.current?.door), visionBlurredText(r.vision, copyRef.current?.door)].filter(Boolean).join(' ') || null;
-        return r.documentId || null;
-      } catch (e) {
-        // A refusal of the vision check is said in words; the photo can be taken again.
-        const refused = visionRefusal(e);
-        note = refused ? visionRefusalText(refused, copyRef.current?.door) : null;
-        return null;
-      }
-    })();
-    frontageUploadRef.current = upload;
-    void upload.then((id) => {
-      if (!mountedRef.current || frontageGenRef.current !== gen) return;
-      frontageUploadRef.current = null;
-      frontageIdRef.current = id;
-      setFrontageStatus(id ? 'done' : 'failed');
-      setFrontageNote(note);
-    });
-  };
-
-  const acquire = useCallback((fromUser: boolean) => {
-    const geo = envRef.current?.geolocation;
-    if (!geo) return;
-    samplerRef.current?.cancel();
-    focusStatusRef.current = fromUser;
-    setFix(null);
-    setState('acquiring');
-    const { locationMaxWaitMs, locationAccuracyTargetM } = actionRef.current;
-    const sampler = sampleBestFix(geo, { maxWaitMs: locationMaxWaitMs, accuracyTargetM: locationAccuracyTargetM }, setFix);
-    samplerRef.current = sampler;
-    void sampler.promise.then((r) => {
-      if (samplerRef.current !== sampler) return;
-      setFix(r.fix);
-      setState(r.state);
-    });
-  }, []);
-
-  // On entry: focus the heading so the new step is announced, or, when the
-  // step came back with a field the server rejected, that field. Then read
-  // the permission the browser already holds (it never prompts). Only a
-  // denial changes anything: a permission already granted still waits for
-  // the tap.
-  useEffect(() => {
-    const rejected = formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]');
-    if (rejected) rejected.focus();
-    else headingRef.current?.focus();
-    let cancelled = false;
-    if (stateRef.current === 'explain') {
-      void queryLocationPermission(envRef.current!).then((permission) => {
-        if (cancelled || stateRef.current !== 'explain') return;
-        if (permission === 'denied') setState('denied');
-      });
-    }
-    return () => { cancelled = true; samplerRef.current?.cancel(); samplerRef.current = null; };
-  }, []);
-
-  // After a failed validation, put the person on the first field to fix.
-  useEffect(() => {
-    if (!focusInvalidRef.current) return;
-    focusInvalidRef.current = false;
-    formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
-  }, [clientErrors]);
-
-  useEffect(() => {
-    if (!focusStatusRef.current || state === 'explain') return;
-    focusStatusRef.current = false;
-    statusRef.current?.focus();
-  }, [state]);
-
-  // `withFix` false is "Continue without location": the fix in hand stays here.
-  const submit = async (withFix: boolean) => {
-    if (waitingRef.current) return;
-    const next: Record<string, string> = {};
-    for (const f of normalised) {
-      const err = validateFieldValue(f, values[f.key] ?? '');
-      if (err) next[f.key] = err;
-    }
-    if (Object.keys(next).length > 0) { focusInvalidRef.current = true; setClientErrors(next); return; }
-    const descriptors: Record<string, string | number | boolean> = {};
-    for (const f of normalised) {
-      const raw = values[f.key];
-      if (f.type === 'checkbox') descriptors[f.key] = raw === true || raw === 'true';
-      else if (f.type === 'number' && raw !== '' && raw !== undefined) descriptors[f.key] = Number(raw);
-      else descriptors[f.key] = raw as string;
-    }
-
-    if (offerFrontage) {
-      const upload = frontageUploadRef.current;
-      if (upload) {
-        // The photo is on its way: give it a bounded moment to land.
-        waitingRef.current = true;
-        setWaiting(true);
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const outcome = await Promise.race([
-          upload.then((id) => ({ id, timedOut: false })),
-          new Promise<{ id: null; timedOut: true }>((resolve) => {
-            timer = setTimeout(() => resolve({ id: null, timedOut: true }), FRONTAGE_SUBMIT_WAIT_MS);
-          }),
-        ]);
-        if (timer !== undefined) clearTimeout(timer);
-        if (!mountedRef.current) return;
-        waitingRef.current = false;
-        setWaiting(false);
-        if (outcome.timedOut) {
-          // Too slow to wait for. Whatever it does now is ignored.
-          frontageGenRef.current++;
-          frontageUploadRef.current = null;
-          frontageIdRef.current = null;
-          setFrontageStatus('failed');
-        } else if (!outcome.id && !frontageAskedRef.current) {
-          // It failed while they waited: say so once, on the row, and let the
-          // next press through.
-          askForFrontage();
-          return;
-        }
-      } else if (!frontageIdRef.current && !frontageAskedRef.current) {
-        // Asked for once. The next press continues without it.
-        askForFrontage();
-        return;
-      }
-    }
-
-    samplerRef.current?.cancel();
-    samplerRef.current = null;
-    // The best reading so far, so continuing mid-sample still sends it.
-    const held = fixRef.current;
-    const frontageDocumentId = offerFrontage ? frontageIdRef.current : null;
-    // Left with the runner first: it unmounts this surface to show progress.
-    onDraft?.({ values, fix: held, state: stateRef.current, frontageDocumentId, frontageAsked: frontageAskedRef.current });
-    onSubmit(buildLocationInputs({ fix: withFix ? held : null, descriptors, requestedRung: action.locationRung, frontageDocumentId }));
-  };
-
-  return (
-    <LocationView
-      state={state}
-      accuracyM={fix?.accuracyM}
-      hasFix={fix !== null}
-      color={color}
-      busy={busy || waiting}
-      headingRef={headingRef}
-      statusRef={statusRef}
-      formRef={formRef}
-      onShare={() => acquire(true)}
-      onRetry={() => acquire(true)}
-      onContinue={() => void submit(true)}
-      onSkip={() => void submit(false)}
-      frontage={offerFrontage ? {
-        status: frontageStatus,
-        note: frontageNote,
-        asked: frontageAsked,
-        buttonRef: frontageButtonRef,
-        onOpen: () => { pickerOpenedAtRef.current = Date.now(); },
-        onPick: pickFrontage,
-      } : undefined}
-    >
-      {normalised.map((f) => (
-        <FieldRow
-          key={f.key}
-          field={f}
-          value={values[f.key] ?? (f.type === 'checkbox' ? false : '')}
-          error={serverErrors[f.key] ?? clientErrors[f.key]}
-          color={color}
-          busy={busy || waiting}
-          onChange={(v) => {
-            setValues((p) => ({ ...p, [f.key]: v }));
-            setClientErrors((p) => p[f.key] ? { ...p, [f.key]: '' } : p);
-          }}
-        />
-      ))}
-    </LocationView>
-  );
-}
-
-/**
- * The location screen for one state: pure presentation, so every state can be
- * rendered and checked on its own. Colours and fonts come from the theme and
- * every string from `copy.location` (white-label), never from literals.
- * `children` are the descriptor fields, when the step asks for any.
- */
-export function LocationView({ state, accuracyM, hasFix, color, busy, headingRef, statusRef, formRef, onShare, onRetry, onContinue, onSkip, frontage, children }: {
-  state: LocationState;
-  accuracyM?: number;
-  hasFix: boolean;
-  color: string; busy: boolean;
-  headingRef?: React.Ref<HTMLHeadingElement>;
-  statusRef?: React.Ref<HTMLDivElement>;
-  formRef?: React.Ref<HTMLFormElement>;
-  onShare: () => void;
-  onRetry: () => void;
-  /** Continue with whatever fix is held (none, when there is none). */
-  onContinue: () => void;
-  /** Continue without a location even when a fix is held. Defaults to onContinue. */
-  onSkip?: () => void;
-  /** The frontage photo row. Omitted when the step does not ask for a photo. */
-  frontage?: {
-    status: FrontageStatus;
-    /** The vision check's line: what it saw (done), or the retake reason (failed). */
-    note?: string | null;
-    /** Continue has asked for the photo: the hint stands out. */
-    asked?: boolean;
-    buttonRef?: React.Ref<HTMLButtonElement>;
-    /** The picker is about to open. */
-    onOpen?: () => void;
-    /** A file was chosen. `captureSupported`: the input implements `capture`. */
-    onPick: (file: File, captureSupported: boolean) => void;
-  };
-  children?: React.ReactNode;
-}) {
-  const t = useTheme();
-  const copy = useCopy();
-  const titleId = useId();
-  const subtitleId = useId();
-  const frontageHintId = useId();
-  const fileRef = useRef<HTMLInputElement>(null);
-  const status = statusFor(state, accuracyM, copy?.location);
-  const toneColor = status.tone === 'ok' ? t.success : status.tone === 'warn' ? t.warning : t.muted;
-  const skipLabel = txt(copy?.location?.skip, 'Continue without location');
-  const continueLabel = busy ? txt(copy?.buttons?.submitting, 'Submitting…') : hasFix ? txt(copy?.buttons?.continue, 'Continue') : skipLabel;
-  const skip = onSkip ?? onContinue;
-  // Enter in a descriptor field is an implicit submit. It must not skip the
-  // location before the person has chosen, nor cut a sample short: in those
-  // two states only the buttons act.
-  const buttonsOnly = state === 'explain' || state === 'acquiring';
-
-  return (
-    <form
-      ref={formRef}
-      aria-labelledby={titleId}
-      aria-describedby={subtitleId}
-      noValidate
-      style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', maxWidth: 380 }}
-      onSubmit={(e) => { e.preventDefault(); if (!buttonsOnly) onContinue(); }}
-    >
-      <div style={{ marginBottom: 2 }}>
-        <h1 id={titleId} ref={headingRef} tabIndex={-1} style={{ fontSize: 24, fontWeight: 700, margin: 0, color: t.fg, fontFamily: t.fontDisplay, letterSpacing: '-0.01em', outline: 'none' }}>
-          {txt(copy?.location?.title, 'Confirm where you are')}
-        </h1>
-        <p id={subtitleId} style={{ color: t.muted, margin: '6px 0 0', fontFamily: t.fontBody, fontSize: 15 }}>
-          {txt(copy?.location?.subtitle, 'We read your location once, now, to confirm you are at this address. Nothing is tracked after this step.')}
-        </p>
-      </div>
-
-      {/* Always in the tree, so a screen reader hears each change of state. */}
-      <div
-        ref={statusRef}
-        role="status"
-        aria-live="polite"
-        tabIndex={-1}
-        style={status.text ? {
-          display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px',
-          border: `1px solid ${t.border}`, borderRadius: t.radius, background: t.card,
-          color: t.fg, fontFamily: t.fontBody, fontSize: 14, outline: 'none',
-        } : { outline: 'none' }}
-      >
-        {status.text && (
-          <>
-            {state === 'acquiring' ? (
-              <span aria-hidden="true" className="usesense-flow-locating" style={{
-                flex: '0 0 16px', width: 16, height: 16, boxSizing: 'border-box', borderRadius: '50%',
-                border: `2px solid ${t.border}`, borderTopColor: color,
-              }}>
-                <style>{LOCATING_CSS}</style>
-              </span>
-            ) : (
-              <span aria-hidden="true" style={{ flex: '0 0 16px', textAlign: 'center', fontWeight: 700, color: toneColor }}>{state === 'ready' ? '✓' : '!'}</span>
-            )}
-            <span style={{ flex: 1 }}>{status.text}</span>
-          </>
-        )}
-      </div>
-
-      {canRetryLocation(state) && (
-        <button
-          type="button"
-          onClick={onRetry}
-          disabled={busy}
-          style={{
-            alignSelf: 'flex-start', background: 'none', border: 'none', padding: '6px 0', cursor: busy ? 'default' : 'pointer',
-            color, fontFamily: t.fontBody, fontSize: 14, fontWeight: 600, textDecoration: 'underline',
-          }}
-        >
-          {txt(copy?.location?.retry, txt(copy?.buttons?.tryAgain, 'Try again'))}
-        </button>
-      )}
-
-      {children}
-
-      {frontage && (() => {
-        // Held while a photo uploads (one at a time) and while submitting.
-        const held = busy || frontage.status === 'uploading';
-        const line = frontage.status === 'uploading' ? { text: txt(copy?.location?.frontageUploading, 'Adding your photo…'), tone: t.muted }
-          : frontage.status === 'done' ? { text: [txt(copy?.location?.frontageDone, 'Photo added.'), frontage.note].filter(Boolean).join(' '), tone: t.success }
-          : frontage.status === 'failed' ? { text: frontage.note || txt(copy?.location?.frontageFailed, 'That photo did not upload. You can try again, or continue without it.'), tone: t.warning }
-          : null;
-        return (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/*"
-              capture="environment"
-              hidden
-              tabIndex={-1}
-              aria-hidden="true"
-              disabled={held}
-              onChange={(e) => {
-                const input = e.currentTarget;
-                const file = input.files?.[0];
-                const captureSupported = 'capture' in input;
-                // Cleared so choosing the same file again still fires.
-                input.value = '';
-                if (file) frontage.onPick(file, captureSupported);
-              }}
-            />
-            <button
-              ref={frontage.buttonRef}
-              type="button"
-              disabled={held}
-              aria-describedby={frontageHintId}
-              onClick={() => { frontage.onOpen?.(); fileRef.current?.click(); }}
-              style={{
-                background: t.card, color: t.fg, border: `1px solid ${t.border}`, borderRadius: t.buttonRadius, padding: '12px 16px',
-                fontSize: 15, fontWeight: 600, fontFamily: t.fontBody, cursor: held ? 'default' : 'pointer', opacity: held ? 0.5 : 1, width: '100%',
-              }}
-            >
-              {txt(copy?.location?.frontageLabel, 'Add a photo of the building')}
-            </button>
-            <span id={frontageHintId} style={{ color: frontage.asked && frontage.status !== 'done' ? t.warning : t.muted, fontWeight: frontage.asked && frontage.status !== 'done' ? 600 : 400, fontFamily: t.fontBody, fontSize: 12 }}>
-              {txt(copy?.location?.frontageHint, 'A photo of the building is needed for this step. If you cannot take one, you can still continue.')}
-            </span>
-            {/* Its own live region: the photo never speaks through the location's. */}
-            <div role="status" aria-live="polite" style={{ color: line?.tone ?? t.muted, fontFamily: t.fontBody, fontSize: 13, minHeight: line ? undefined : 0 }}>
-              {line?.text ?? ''}
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* Never disabled by the location state: only an in-flight submit holds
-          these, so nobody is stuck on a permission or a slow fix. */}
-      {state === 'explain' ? (
-        <>
-          <PrimaryButton color={color} disabled={busy} onClick={onShare}>{txt(copy?.location?.allow, 'Share my location')}</PrimaryButton>
-          <SecondaryButton disabled={busy} onClick={skip}>{skipLabel}</SecondaryButton>
-        </>
-      ) : (
-        <>
-          {/* While sampling this is a plain button, so only a press continues.
-              Afterwards it is the form's submit button and Enter works too. */}
-          <PrimaryButton color={color} disabled={busy} onClick={buttonsOnly ? onContinue : undefined}>{continueLabel}</PrimaryButton>
-          {/* A fix in hand is offered, never imposed. */}
-          {hasFix && <SecondaryButton disabled={busy} onClick={skip}>{skipLabel}</SecondaryButton>}
-        </>
-      )}
-    </form>
-  );
-}
-
-// The locating indicator turns; with reduced motion it stays a still ring.
-const LOCATING_CSS = '.usesense-flow-locating{animation:usesense-flow-locating 0.9s linear infinite}'
-  + '@keyframes usesense-flow-locating{to{transform:rotate(360deg)}}'
-  + '@media (prefers-reduced-motion: reduce){.usesense-flow-locating{animation:none}}';
 
 function FormSurface({ fields, color, busy, serverErrors, onSubmit }: {
   fields: (string | FormField)[]; color: string; busy: boolean;
@@ -1636,10 +958,10 @@ function LoadingScreen({ primary, brand, title, subtitle }: { primary: string; b
 }
 
 /** The end screen for a settled run (terminal, or held for review). */
-export function TerminalScreen({ view, brand, primary, onDone, onDispute }: {
+export function TerminalScreen({ view, brand, primary, onDone, extraAction }: {
   view: FlowRunView; brand: FlowRunView['branding']; primary: string; onDone?: () => void;
-  /** Offer "This is wrong" (an address step went to review or was not accepted). */
-  onDispute?: () => void;
+  /** A registered extension's extra action (the address entry's "This is wrong"). */
+  extraAction?: FlowEndAction;
 }) {
   const t = useTheme();
   const copy = useCopy();
@@ -1658,7 +980,7 @@ export function TerminalScreen({ view, brand, primary, onDone, onDispute }: {
           ) : onDone ? (
             <PrimaryButton color={primary} onClick={onDone}>{txt(copy?.buttons?.done, 'Done')}</PrimaryButton>
           ) : null}
-          {onDispute && <SecondaryButton onClick={onDispute}>{txt(copy?.dispute?.action, 'This is wrong')}</SecondaryButton>}
+          {extraAction && <SecondaryButton onClick={extraAction.onSelect}>{extraAction.label}</SecondaryButton>}
         </Centered>
       </main>
       <Footer brand={brand} />
