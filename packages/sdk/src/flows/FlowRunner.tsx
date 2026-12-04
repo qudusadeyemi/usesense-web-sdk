@@ -34,6 +34,7 @@ import { mergeCopy, txt, type FlowCopy } from './copy';
 import { codeFirstBranding } from './run-branding';
 import { endScreenCopy, endScreenKind, isSettled, resultFor, unsupportedStepCopy } from './run-state';
 import { apiV1Base } from '../utils/api-base';
+import { FlowArt, FlowResultArt, type UseSenseIllustrationName } from '../ui/illustration/Illustration';
 import { flowRunnerExtensions, type FlowEndAction, type FlowExtensionScreen, type FlowRenderContext, type FlowRunExtension, type FlowRunHost } from './extension';
 import {
   Centered, CopyCtx, FieldRow, primerTokens, PrimaryButton, SecondaryButton, Spinner, ThemeCtx, humanise, normaliseField, useCopy, useTheme, validateFieldValue,
@@ -488,7 +489,7 @@ export function UnsupportedSurface({ kind, color, onReport, onRetry }: { kind?: 
   useEffect(() => { reportRef.current(); }, [kind]);
   const c = unsupportedStepCopy(copy);
   return (
-    <Centered title={c.title} subtitle={c.body}>
+    <Centered illustration={<FlowArt name="try_again" color={color} />} title={c.title} subtitle={c.body}>
       <PrimaryButton color={color} onClick={onRetry}>{c.retry}</PrimaryButton>
     </Centered>
   );
@@ -504,6 +505,7 @@ function FacePrimer({ color, busy, onStart }: { color: string; busy: boolean; on
       title={txt(copy?.face?.title, FACE_PRIMER_COPY.title)}
       body={txt(copy?.face?.body, FACE_PRIMER_COPY.body)}
       start={txt(copy?.face?.start, FACE_PRIMER_COPY.start)}
+      illustration={<FlowArt name="face_intro" color={color} />}
       onStart={onStart}
     />
   );
@@ -559,6 +561,7 @@ function FormSurface({ fields, color, busy, serverErrors, onSubmit }: {
       onSubmit={(e) => { e.preventDefault(); submit(); }}
     >
       <div style={{ marginBottom: 2 }}>
+        <FlowArt name="details" color={color} style={{ marginBottom: 14 }} />
         <h1 style={{ fontSize: 24, fontWeight: 700, margin: 0, color: t.fg, fontFamily: t.fontDisplay, letterSpacing: '-0.01em' }}>{txt(copy?.form?.title, 'A few details')}</h1>
         <p style={{ color: t.muted, margin: '6px 0 0', fontFamily: t.fontBody, fontSize: 15 }}>Please enter the information below to continue.</p>
       </div>
@@ -605,6 +608,7 @@ function IdNumberSurface({ idTypes, color, busy, onSubmit }: {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12, width: '100%', maxWidth: 380 }}>
       <div style={{ marginBottom: 2 }}>
+        <FlowArt name="id_number" color={color} style={{ marginBottom: 14 }} />
         <h1 style={{ fontSize: 24, fontWeight: 700, margin: 0, color: t.fg, fontFamily: t.fontDisplay, letterSpacing: '-0.01em' }}>{txt(copy?.idNumber?.title, 'Select an option')}</h1>
         <p style={{ color: t.muted, margin: '6px 0 0', fontFamily: t.fontBody, fontSize: 15 }}>{txt(copy?.idNumber?.body, 'Choose the type of ID to validate.')}</p>
       </div>
@@ -687,7 +691,7 @@ function InfoSurface({ action, color, busy, onAdvance, onCancel }: {
     onAdvance();
   };
   return (
-    <Centered title={action.title} subtitle={action.body}>
+    <Centered illustration={action.image_url ? undefined : <FlowArt name="welcome" color={color} />} title={action.title} subtitle={action.body}>
       {action.image_url && (
         <img src={action.image_url} alt="" style={{ width: '100%', maxHeight: 192, objectFit: 'contain', borderRadius: 12, marginBottom: 8 }} />
       )}
@@ -886,7 +890,7 @@ function DocumentSurface({ documentCategory, documentTypes, camera, captureMetho
 
   if (mode === 'upload') {
     return (
-      <Centered title={txt(copy?.document?.uploadTitle, `Upload your ${label.toLowerCase()}`)} subtitle={txt(copy?.document?.uploadBody, 'A clear photo of the document, with all four corners visible.')}>
+      <Centered illustration={<FlowArt name="upload" color={color} />} title={txt(copy?.document?.uploadTitle, `Upload your ${label.toLowerCase()}`)} subtitle={txt(copy?.document?.uploadBody, 'A clear photo of the document, with all four corners visible.')}>
         {hiddenInput}
         <PrimaryButton color={color} disabled={busy} onClick={() => fileRef.current?.click()}>{busy ? 'Uploading…' : txt(copy?.buttons?.upload, 'Choose a file')}</PrimaryButton>
       </Centered>
@@ -948,14 +952,21 @@ function LoadingScreen({ primary, brand, title, subtitle }: { primary: string; b
     <div style={{ position: 'fixed', inset: 0, background: t.bg, color: t.fg, display: 'flex', flexDirection: 'column', zIndex: 2147483600, fontFamily: t.fontBody }}>
       {brand && <Header brand={brand} />}
       <main style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 16, padding: 24, textAlign: 'center' }}>
-        <Spinner color={primary} />
+        <FlowArt name="getting_ready" color={primary} />
         {title && <p style={{ margin: 0, fontSize: 18, fontWeight: 600, color: t.fg, fontFamily: t.fontDisplay }}>{title}</p>}
         {subtitle && <p style={{ margin: 0, fontSize: 14, color: t.muted, fontFamily: t.fontBody, maxWidth: 280 }}>{subtitle}</p>}
+        {/* The spinner still moves under the words, so the wait never looks stuck. */}
+        <Spinner color={primary} />
       </main>
       {brand && <Footer brand={brand} />}
     </div>
   );
 }
+
+/** The art on each end screen. Cancelled: the person can try again when ready. */
+const TERMINAL_ART: Record<ReturnType<typeof endScreenKind>, UseSenseIllustrationName> = {
+  success: 'verified', review: 'in_review', notVerified: 'not_verified', cancelled: 'try_again',
+};
 
 /** The end screen for a settled run (terminal, or held for review). */
 export function TerminalScreen({ view, brand, primary, onDone, extraAction }: {
@@ -968,11 +979,14 @@ export function TerminalScreen({ view, brand, primary, onDone, extraAction }: {
   const kind = endScreenKind(view);
   const approved = kind === 'success';
   const { title, body: subtitle } = endScreenCopy(kind, copy);
+  // A customer's own result illustration (appearance.icons) wins over ours.
+  const art = TERMINAL_ART[kind];
+  const override = kind === 'success' ? t.icons?.success : kind === 'review' ? t.icons?.review : kind === 'notVerified' ? t.icons?.notVerified : undefined;
   return (
     <div style={{ position: 'fixed', inset: 0, background: t.bg, color: t.fg, display: 'flex', flexDirection: 'column', zIndex: 2147483600, fontFamily: t.fontBody }}>
       <Header brand={brand} />
       <main style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
-        <Centered title={title} subtitle={subtitle}>
+        <Centered illustration={<FlowResultArt name={art} override={override} color={primary} />} title={title} subtitle={subtitle}>
           {approved && brand?.redirect_url ? (
             <a href={brand.redirect_url} onClick={onDone} style={{ textDecoration: 'none', width: '100%' }}>
               <PrimaryButton color={primary}>{txt(copy?.buttons?.continue, 'Continue')}</PrimaryButton>

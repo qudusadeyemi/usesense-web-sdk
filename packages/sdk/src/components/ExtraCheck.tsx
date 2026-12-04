@@ -11,6 +11,8 @@ import { createContext, useContext } from 'react';
 import { endScreenCopy, type EndScreen, type EndScreenIcon, type EndScreenTone } from '../capture/extra-check';
 import { resolveCaptureTheme, type CaptureTheme } from '../capture/capture-theme';
 import { CaptureStrings, DEFAULT_CAPTURE_STRINGS } from '../capture/capture-copy';
+import { ILLUSTRATION_SHEET_HEIGHT, Illustration, type IllustrationTones, type UseSenseIllustrationName } from '../ui/illustration/Illustration';
+import { USESENSE_ILLUSTRATIONS } from '../ui/illustration/use-sense-illustration-data';
 
 /** The resolved brand every capture screen reads (BRAND-v1: resolve once, use everywhere). */
 export interface CaptureBrand {
@@ -42,6 +44,35 @@ const ICON_PATHS: Record<EndScreenIcon | 'face' | 'turn' | 'dot' | 'upload', str
   dot: 'M12 12m-3 0a3 3 0 1 0 6 0 3 3 0 1 0-6 0M12 2v3M12 19v3M2 12h3M19 12h3',
   upload: 'M12 16V4M7 9l5-5 5 5M4 20h16',
 };
+
+/**
+ * The art's tones on a capture page: the engine's page variables (set on its
+ * root by captureThemeVars), so the art follows the resolved brand and mode.
+ */
+export function captureIllustrationTones(theme: CaptureTheme): IllustrationTones {
+  return { accent: 'var(--us-primary)', paper: 'var(--us-page-surface)', ink: 'var(--us-page-fg)', muted: 'var(--us-page-muted)', dark: theme.mode === 'dark' };
+}
+
+/** A core illustration on a capture page or sheet. */
+export function CaptureArt({ name, sheet = false }: { name: UseSenseIllustrationName; sheet?: boolean }) {
+  const { theme } = useCaptureBrand();
+  return (
+    <Illustration
+      layers={USESENSE_ILLUSTRATIONS[name] ?? []}
+      tones={captureIllustrationTones(theme)}
+      name={name}
+      className="usesense-xc-art"
+      height={sheet ? ILLUSTRATION_SHEET_HEIGHT : undefined}
+    />
+  );
+}
+
+/** The art for an extra check (head turn, follow the dot, speak). */
+export function challengeArt(type: string | undefined): UseSenseIllustrationName {
+  if (type === 'follow_dot') return 'follow_dot';
+  if (type === 'speak_phrase' || type === 'speak_digits') return 'speak_phrase';
+  return 'head_turn';
+}
 
 /** Icon tones: glyph = the colour, tile = the colour at 16% (styles: usesense-xc-badge--*). */
 type Tone = EndScreenTone | 'info' | 'extra';
@@ -78,8 +109,10 @@ export function PoweredBySense({ camera = false }: { camera?: boolean }) {
 }
 
 /** A full-screen page: header, icon, title, body, optional tips, then the buttons at the bottom. */
-export function StoryPage({ icon, tone, title, body, tips, primary, secondary, onPrimary, onSecondary, testId, illustration }: {
+export function StoryPage({ icon, tone, title, body, tips, primary, secondary, onPrimary, onSecondary, testId, illustration, art }: {
   icon: keyof typeof ICON_PATHS;
+  /** Page art above the title, in place of the icon tile. A customer `illustration` still wins. */
+  art?: UseSenseIllustrationName;
   tone: Tone;
   title: string;
   body: string;
@@ -95,11 +128,11 @@ export function StoryPage({ icon, tone, title, body, tips, primary, secondary, o
   const { theme } = useCaptureBrand();
   const header = theme.logo.placement !== 'none' && !!(theme.logo.url || theme.displayName);
   return (
-    <div className={`usesense-xc-page${header ? ' usesense-xc-page--header' : ''}`} role="dialog" aria-labelledby="usesense-xc-page-title" data-screen={testId}>
+    <div className={`usesense-xc-page${header ? ' usesense-xc-page--header' : ''}${art && !illustration ? ' usesense-xc-page--art' : ''}`} role="dialog" aria-labelledby="usesense-xc-page-title" data-screen={testId}>
       {header && <BrandHeader />}
       {illustration
         ? <img className="usesense-xc-illustration" src={illustration} alt="" aria-hidden="true" />
-        : <IconBadge icon={icon} tone={tone} size={72} />}
+        : art ? <CaptureArt name={art} /> : <IconBadge icon={icon} tone={tone} size={72} />}
       <h1 id="usesense-xc-page-title" className="usesense-xc-page-title">{title}</h1>
       <p className="usesense-xc-page-body">{body}</p>
       {tips && tips.length > 0 && (
@@ -123,6 +156,20 @@ function illustrationFor(screen: EndScreen, icons: CaptureTheme['icons']): strin
   return null;
 }
 
+/** The art for each end screen. */
+export const END_SCREEN_ART: Record<EndScreen, UseSenseIllustrationName> = {
+  approved: 'verified',
+  review: 'in_review',
+  rejected_retry: 'not_verified',
+  rejected: 'not_verified',
+  camera_denied: 'camera_access',
+  camera_stopped: 'camera_stopped',
+  offline: 'offline',
+  expired: 'timed_out',
+  mic_denied: 'microphone',
+  error: 'try_again',
+};
+
 /** An end screen (result or error) from its id. */
 export function EndPage({ screen, app, onPrimary, onSecondary }: {
   screen: EndScreen;
@@ -139,6 +186,7 @@ export function EndPage({ screen, app, onPrimary, onSecondary }: {
     <StoryPage
       testId={screen}
       illustration={illustrationFor(screen, theme.icons)}
+      art={END_SCREEN_ART[screen]}
       icon={c.icon}
       tone={c.tone}
       title={c.title}
@@ -153,8 +201,10 @@ export function EndPage({ screen, app, onPrimary, onSecondary }: {
 }
 
 /** A bottom sheet over the blurred scan screen (same styling as the upload sheet). */
-export function BottomSheet({ icon, tone, title, body, primary, onPrimary, testId }: {
+export function BottomSheet({ icon, tone, title, body, primary, onPrimary, testId, art }: {
   icon?: keyof typeof ICON_PATHS;
+  /** Art in place of the icon tile, smaller than on a page so the camera stays in view. */
+  art?: UseSenseIllustrationName;
   tone?: Tone;
   title: string;
   body?: string;
@@ -164,7 +214,7 @@ export function BottomSheet({ icon, tone, title, body, primary, onPrimary, testI
 }) {
   return (
     <div className="usesense-xc-sheet" role="dialog" aria-labelledby="usesense-xc-sheet-title" data-screen={testId}>
-      {icon && <IconBadge icon={icon} tone={tone ?? 'extra'} size={52} />}
+      {art ? <CaptureArt name={art} sheet /> : icon && <IconBadge icon={icon} tone={tone ?? 'extra'} size={52} />}
       <div id="usesense-xc-sheet-title" className="usesense-xc-sheet-title">{title}</div>
       {body && <div className="usesense-xc-sheet-body">{body}</div>}
       {primary && <button type="button" className="usesense-xc-primary usesense-xc-primary--sheet" onClick={onPrimary}>{primary}</button>}

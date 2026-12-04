@@ -1,15 +1,16 @@
 // @vitest-environment jsdom
 /**
  * The address pages' illustrations: every name the web uses has art, the
- * art is drawn in theme tones (never a literal colour), it is decorative,
- * and it sits above the title on the pages it belongs to.
+ * art is drawn by the core renderer in theme tones (never a literal colour),
+ * it is decorative, and it sits above the title on the pages it belongs to.
  */
 
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ADDRESS_ILLUSTRATIONS } from '../illustrations/address-illustration-data';
-import { ADDRESS_ILLUSTRATION_NAMES, AddressIllustration, SOFT_OPACITY, TONE_VARS, checkInOutcomeArt } from '../illustrations/AddressIllustration';
+import { ADDRESS_ILLUSTRATION_NAMES, AddressIllustration, checkInOutcomeArt } from '../illustrations/AddressIllustration';
+import { ILLUSTRATION_TONE_VARS as TONE_VARS, SOFT_OPACITY } from '../../ui/illustration/Illustration';
 import { ThemeCtx } from '../../flows/ui';
 import { DARK_THEME, LIGHT_THEME } from '../../flows/theme';
 import { AddressSurface } from '../AddressSurface';
