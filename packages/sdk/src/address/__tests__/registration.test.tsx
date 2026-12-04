@@ -116,3 +116,21 @@ describe('with the address entry registered', () => {
     expect(runnerCapabilities()).toEqual(['device_signals_v1']);
   });
 });
+
+describe('one registry per page', () => {
+  it('two separately loaded copies of the core share registrations (ESM and CJS in one app)', async () => {
+    vi.resetModules();
+    const a = await import('../../flows/extension');
+    vi.resetModules();
+    const b = await import('../../flows/extension');
+    expect(a).not.toBe(b);
+    const ext = { name: 'probe-shared', actionKinds: [], capabilities: ['probe_v1'] } as unknown as Parameters<typeof a.registerFlowRunnerExtension>[0];
+    a.registerFlowRunnerExtension(ext);
+    try {
+      expect(b.flowRunnerExtensions().some((e) => e.name === 'probe-shared')).toBe(true);
+    } finally {
+      b.unregisterFlowRunnerExtension('probe-shared');
+    }
+    expect(a.flowRunnerExtensions().some((e) => e.name === 'probe-shared')).toBe(false);
+  });
+});

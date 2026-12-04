@@ -119,7 +119,26 @@ export interface FlowRunnerExtension {
   createRun(host: FlowRunHost): FlowRunExtension;
 }
 
-const registry = new Map<string, FlowRunnerExtension>();
+/**
+ * One registry per page, whatever module format loaded the SDK. The package
+ * ships ESM and CJS builds; an app (or a bundler) can end up with the core in
+ * one format and the address entry in the other, and a module-level Map would
+ * then give each copy its own registry, so `registerAddress()` would not reach
+ * the runner. The Map lives on globalThis under a registered symbol instead.
+ */
+const REGISTRY_KEY = Symbol.for('usesense.web-sdk.flowRunnerExtensions');
+
+function sharedRegistry(): Map<string, FlowRunnerExtension> {
+  const g = globalThis as unknown as Record<symbol, Map<string, FlowRunnerExtension> | undefined>;
+  let r = g[REGISTRY_KEY];
+  if (!(r instanceof Map)) {
+    r = new Map<string, FlowRunnerExtension>();
+    Object.defineProperty(g, REGISTRY_KEY, { value: r, enumerable: false, configurable: true, writable: false });
+  }
+  return r;
+}
+
+const registry = sharedRegistry();
 
 /** Register a runner extension. Idempotent per name. */
 export function registerFlowRunnerExtension(extension: FlowRunnerExtension): void {
