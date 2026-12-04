@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The address check is its own entry point, `@usesense/web-sdk/address`.**
+  Everything for Human at Address (the address, location, check-in, door and
+  visit kinds, "This is wrong", the prompt-link screens and their consent
+  screens) lives there, so an app that does not verify addresses never
+  downloads it: the core bundle is about 12% smaller (minified and gzipped)
+  than with the address code inside. Register it once before a Flow runs:
+  `import { AddressCheck } from '@usesense/web-sdk/address';
+  AddressCheck.register();` (or `registerAddress()`). Registered, the runner
+  announces `location_v1`, `address_capture_v1`, `agent_visit_v1` and, where
+  the camera can open, `check_in_v1` and `door_photo_v1`; without it, only
+  `device_signals_v1`, and the server sends a plain form for the address. The
+  check-in from a link is `AddressCheck.open()` (named as on iOS and
+  Android), with `AddressCheckOptions` and `AddressCheckResult`. The capability
+  constants and the address types are exported from the address entry. The
+  core exports the runner's extension point types (`FlowRunnerExtension`,
+  `FlowRunHost`) and `runnerCapabilities()`.
+
 - **Address vision check on door and frontage photos.** Upload answers'
   `vision` object is read (`VisionResult`). A photo refused because it could
   not be checked (422 `not_checked:frontage_blur`) or was taken indoors
@@ -32,14 +49,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   went to review or was not accepted offers "This is wrong": the five
   explanations and an optional statement, sent on the run's token. The
   outcome uses the contract's words (sent, already open, limit reached).
-- **Claim links in `flows.checkIn`.** A claim's prompt link (an address
+- **Claim links in `AddressCheck.open`.** A claim's prompt link (an address
   token) now works in a browser: a monitoring refresh opens the refresh
   window and runs the check-in on it; a reviewer's or a dispute's check-in
   opens the claim's check-in window; the move question posts its answer, and
   "I've moved" re-enters the address on the address capture screen
   (recapture) and runs what comes next; a dispute update can be disputed
   again. New option `step` names the step for a link whose action does not
-  say. `CheckInLinkResult.kind` is set when the link was not a check-in. The
+  say. `AddressCheckResult.kind` is set when the link was not a check-in. The
   web never takes a passive window.
 - **What was asked, followed directly.** A reviewer's request or a dispute
   link now opens the step it asks for, from `requested.kind` in the exchange
@@ -72,8 +89,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Location step in Flows.** The runner renders the `location` capture kind:
   one foreground location reading, for the "here now" check. It declares the
-  new `location_v1` capability (`LOCATION_CAPABILITY`, now part of
-  `FLOW_RUNNER_CAPABILITIES`) in `client.capabilities` and in `?caps=`, so
+  new `location_v1` capability (`LOCATION_CAPABILITY`, announced with
+  the address entry) in `client.capabilities` and in `?caps=`, so
   the server sends the step only to SDKs that can show it. `?caps=` now
   carries every capability, comma-separated (it was `device_signals_v1`
   alone).
@@ -123,12 +140,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `check_in_v1` and `door_photo_v1` are declared only where the camera can
   open: https, `getUserMedia`, and a permissions policy that allows
   `camera`. A cross-origin iframe needs `allow="camera; geolocation"`.
-- **`flows.checkIn(options)`**: a check-in opened from a prompt link. Reads
+- **`AddressCheck.open(options)`**: a check-in opened from a prompt link. Reads
   and removes the one-time exchange code from the page address, swaps it for
   a token kept in memory only (`POST /v1/address/tokens/exchange` with
   `{code, binding}`, a random id per page), and runs the check-in under the
   window's routes. A prompt with no window is refused. New types
-  `CheckInLinkOptions` and `CheckInLinkResult`. It resolves with
+  `AddressCheckOptions` and `AddressCheckResult`. It resolves with
   `{received, messageKey}` only, never the server's raw result: a browser
   check-in is reviewed before it counts, so read the outcome on your
   backend. The code leaves the address bar before anything is drawn, also
@@ -138,7 +155,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The in-run check-in explanation says whose address it is for when the
   step carries `subject_address` (`{area?, region}`) and `operator_name`:
   "Checking in for your address in Ikeja, Lagos, for XYZ Bank." A missing
-  part is left out. `flows.checkIn` shows the same line, read from the
+  part is left out. `AddressCheck.open` shows the same line, read from the
   token exchange answer, so opening a link starts no face session (the
   session is started at "Continue to selfie", as before). The init-session
   answer's copy of the fields is used only when the exchange did not send
@@ -154,7 +171,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "Attestation"). The web still sends no attestation.
 - Prompt links are on each organisation's own scheme
   (`<deep_link_scheme>://prompt?...`); the shared `usesense-address`
-  scheme is gone. `flows.checkIn` reads the parameters whatever the scheme
+  scheme is gone. `AddressCheck.open` reads the parameters whatever the scheme
   and exchanges with `{code, binding}`, never `scheme` (native only).
 - A check-in refused with 403 `consent_required`, 422 `session_invalid` or
   409 `session_used` records nothing: in a run and from a link the person
@@ -188,7 +205,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `address`, `check_in` and `door` captures. This is source-breaking for
   code that switches over `PendingAction` exhaustively with a `never` check:
   add a case for each new `capture` value. Nothing changes at runtime.
-- `?caps=` and `client.capabilities` now also carry `address_capture_v1`,
+- With the address entry registered, `?caps=` and `client.capabilities`
+  also carry `address_capture_v1`,
   and `check_in_v1` and `door_photo_v1` where the camera can open.
 
 ### Notes
