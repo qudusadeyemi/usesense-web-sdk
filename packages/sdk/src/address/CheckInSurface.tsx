@@ -25,6 +25,7 @@ import type { AddressRunClient } from './address-client';
 import { grantConsent, WhatsCollected } from './consent';
 import { txt } from '../flows/copy';
 import { PrimaryButton, SecondaryButton, useCopy, useTheme } from '../flows/ui';
+import { AddressIllustration } from './illustrations/AddressIllustration';
 
 type Phase = 'explain' | LocationState;
 
@@ -124,6 +125,7 @@ export function CheckInSurface({ color, busy, api, env, notice, subjectAddress, 
   return (
     <section aria-labelledby={titleId} style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', maxWidth: 380 }}>
       <div>
+        <AddressIllustration name="check_in" color={color} style={{ marginBottom: 14 }} />
         <h1 id={titleId} ref={headingRef} tabIndex={-1} style={{ fontSize: 24, fontWeight: 700, margin: 0, color: t.fg, fontFamily: t.fontDisplay, outline: 'none' }}>
           {txt(c?.title, 'Check in at your address')}
         </h1>

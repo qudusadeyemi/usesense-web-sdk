@@ -13,6 +13,7 @@ import { FRONTAGE_SUBMIT_WAIT_MS, frontageCaptureMethod, prepareFrontagePhoto } 
 import type { PendingAction } from '../flows/types';
 import { txt } from '../flows/copy';
 import { FieldRow, PrimaryButton, SecondaryButton, normaliseField, useCopy, useTheme, validateFieldValue } from '../flows/ui';
+import { AddressIllustration } from './illustrations/AddressIllustration';
 import type { DoorUploadResult } from './DoorSurface';
 import { visionBlurredText, visionRefusal, visionRefusalText, visionSeenText } from './vision';
 
@@ -402,6 +403,7 @@ export function LocationView({ state, accuracyM, hasFix, color, busy, headingRef
       onSubmit={(e) => { e.preventDefault(); if (!buttonsOnly) onContinue(); }}
     >
       <div style={{ marginBottom: 2 }}>
+        <AddressIllustration name="location" color={color} style={{ marginBottom: 14 }} />
         <h1 id={titleId} ref={headingRef} tabIndex={-1} style={{ fontSize: 24, fontWeight: 700, margin: 0, color: t.fg, fontFamily: t.fontDisplay, letterSpacing: '-0.01em', outline: 'none' }}>
           {txt(copy?.location?.title, 'Confirm where you are')}
         </h1>

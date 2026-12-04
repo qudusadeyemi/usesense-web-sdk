@@ -11,7 +11,8 @@ import {
   DISPUTE_EXPLANATIONS, DISPUTE_STATEMENT_MAX, disputeResultCopy, disputeResultFrom, explanationLabel,
   type DisputeAnswer, type DisputeExplanation, type DisputeResult,
 } from './dispute';
-import { PrimaryButton, ResultFocus, SecondaryButton, useCopy, useTheme } from '../flows/ui';
+import { PrimaryButton, SecondaryButton, useCopy, useTheme } from '../flows/ui';
+import { IllustratedResult } from './illustrations/AddressIllustration';
 
 export function DisputeSurface({ color, operator, onSend, onDone, onBack }: {
   color: string;
@@ -41,9 +42,9 @@ export function DisputeSurface({ color, operator, onSend, onDone, onBack }: {
   if (result && result.kind !== 'failed') {
     const c = disputeResultCopy(result, operator, copy);
     return (
-      <ResultFocus title={c.title} subtitle={c.body}>
+      <IllustratedResult art={result.kind === 'limit' ? 'error' : 'all_set'} color={color} title={c.title} subtitle={c.body}>
         <PrimaryButton color={color} onClick={() => onDone(result)}>{txt(copy?.buttons?.done, 'Done')}</PrimaryButton>
-      </ResultFocus>
+      </IllustratedResult>
     );
   }
 

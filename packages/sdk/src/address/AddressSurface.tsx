@@ -28,6 +28,7 @@ import { grantConsent, WhatsCollected } from './consent';
 import { txt, type FlowCopy } from '../flows/copy';
 import type { PendingAction } from '../flows/types';
 import { PrimaryButton, SecondaryButton, useCopy, useTheme } from '../flows/ui';
+import { AddressIllustration } from './illustrations/AddressIllustration';
 
 /** The reference and consent routes. `collected` only where a route reads it (a run): out of a run there is none. */
 export type AddressApi = Pick<AddressRunClient, 'profile' | 'regions' | 'recordConsent'> & Partial<Pick<AddressRunClient, 'collected'>>;
@@ -142,7 +143,8 @@ export function AddressSurface({ action, color, busy, serverErrors, onSubmit, dr
 
   if (!canCaptureTyped(cfg)) {
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 380 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12, width: '100%', maxWidth: 380 }}>
+        <AddressIllustration name="map_search" color={color} />
         <h1 ref={headingRef} tabIndex={-1} style={{ fontSize: 24, margin: 0, color: t.fg, fontFamily: t.fontDisplay, outline: 'none' }}>{txt(a?.title, 'Your address')}</h1>
         <p style={{ color: t.muted, margin: 0, fontFamily: t.fontBody }}>{txt(a?.mapOnly, 'This step needs a map search that this page cannot show yet.')}</p>
         {onUnsupported && <PrimaryButton color={color} onClick={onUnsupported}>{txt(copy?.buttons?.continue, 'Continue')}</PrimaryButton>}
@@ -174,8 +176,9 @@ export function AddressSurface({ action, color, busy, serverErrors, onSubmit, dr
     onSubmit(buildAddressInputs(d, cfg));
   };
 
-  const heading = (text: string, sub?: string) => (
+  const heading = (text: string, sub?: string, art?: 'address') => (
     <div>
+      {art && <AddressIllustration name={art} color={color} style={{ marginBottom: 14 }} />}
       <h1 id={titleId} ref={headingRef} tabIndex={-1} style={{ fontSize: 24, fontWeight: 700, margin: 0, color: t.fg, fontFamily: t.fontDisplay, outline: 'none' }}>{text}</h1>
       {sub && <p style={{ color: t.muted, margin: '6px 0 0', fontFamily: t.fontBody, fontSize: 15 }}>{sub}</p>}
     </div>
@@ -241,7 +244,7 @@ export function AddressSurface({ action, color, busy, serverErrors, onSubmit, dr
       onSubmit={(e) => { e.preventDefault(); review(); }}
       style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', maxWidth: 380 }}
     >
-      {heading(txt(a?.title, 'Your address'), txt(a?.subtitle, 'Tell us where you live or trade. You do not need to be there now.'))}
+      {heading(txt(a?.title, 'Your address'), txt(a?.subtitle, 'Tell us where you live or trade. You do not need to be there now.'), 'address')}
 
       {cfg.place_type === 'ask' && (
         <fieldset style={fieldsetStyle}>

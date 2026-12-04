@@ -15,6 +15,7 @@ import type { ClaimDocumentAnswer, ClaimDocumentUpload } from './address-token';
 import { txt } from '../flows/copy';
 import { FlowError } from '../flows/types';
 import { PrimaryButton, useCopy, useTheme } from '../flows/ui';
+import { AddressIllustration } from './illustrations/AddressIllustration';
 
 /** The wording version and screen recorded with the `address.document` consent. */
 export const CLAIM_DOCUMENT_TEXT_VERSION = 'web-document-1';
@@ -88,6 +89,7 @@ export function ClaimDocumentSurface({ color, onUpload, onDone }: {
   if (received) {
     return (
       <section aria-labelledby={titleId} role="status" aria-live="polite" style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', maxWidth: 380 }}>
+        <AddressIllustration name="all_set" color={color} />
         <h1 id={titleId} ref={headingRef} tabIndex={-1} style={h1}>{txt(l?.documentReceived, 'Document received')}</h1>
         <p style={{ margin: 0, color: t.muted, fontFamily: t.fontBody, fontSize: 15 }}>{txt(l?.documentReceivedBody, 'We will look at it and let you know. You do not need to do anything else now.')}</p>
         <PrimaryButton color={color} onClick={() => onDone('document.received')}>{txt(copy?.buttons?.done, 'Done')}</PrimaryButton>
@@ -97,6 +99,7 @@ export function ClaimDocumentSurface({ color, onUpload, onDone }: {
   return (
     <section aria-labelledby={titleId} style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', maxWidth: 380, textAlign: 'left' }}>
       <div>
+        <AddressIllustration name="bill" color={color} style={{ marginBottom: 14 }} />
         <h1 id={titleId} ref={headingRef} tabIndex={-1} style={h1}>{txt(l?.documentTitle, 'Send a proof of address')}</h1>
         <p style={{ color: t.muted, margin: '6px 0 0', fontFamily: t.fontBody, fontSize: 15 }}>
           {txt(l?.documentSubtitle, 'A recent bill or letter with your address on it. A PDF is best, as you received it.')}

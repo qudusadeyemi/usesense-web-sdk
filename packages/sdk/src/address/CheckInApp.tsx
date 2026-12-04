@@ -41,6 +41,7 @@ import { ADDRESS_CONSENT_SCREEN, ADDRESS_TEXT_VERSION, consentLocale } from './a
 import type { ConsentBody } from './address-client';
 import type { DisputeResult } from './dispute';
 import { CopyCtx, PrimaryButton, ResultFocus, SecondaryButton, Spinner, ThemeCtx, primerTokens } from '../flows/ui';
+import { IllustratedResult, checkInOutcomeArt, type AddressIllustrationName } from './illustrations/AddressIllustration';
 import { apiV1Base } from '../utils/api-base';
 
 /** Options for `AddressCheck.open`. */
@@ -119,7 +120,7 @@ type Phase =
   | { kind: 'which_is_right'; notice?: string }
   | { kind: 'visit'; errors: Record<string, string>; needsPhone: boolean; notice?: string }
   | { kind: 'visit_booked'; visit: LinkVisit }
-  | { kind: 'message'; title: string; body: string; result: AddressCheckResult }
+  | { kind: 'message'; title: string; body: string; result: AddressCheckResult; art: AddressIllustrationName }
   | { kind: 'failed'; error: FlowError };
 
 export function CheckInApp({ options, onResult, onError, client, promptLink }: {
@@ -225,6 +226,7 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
       case 'nothing_needed':
         setPhase({
           kind: 'message',
+          art: 'ended',
           title: txt(copy?.link?.nothingNeeded, 'Nothing more is needed'),
           body: txt(copy?.link?.nothingNeededBody, 'This request is already closed. You do not need to do anything.'),
           result: { received: false, messageKey: 'request.closed', kind: 'answer' },
@@ -248,6 +250,7 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
         if (intent.answer === 'moved') { setPhase({ kind: 'recapture', errors: {} }); return; }
         setPhase({
           kind: 'message',
+          art: 'all_set',
           title: txt(copy?.link?.answered, 'Thank you'),
           body: txt(copy?.link?.answeredBody, 'Your answer was sent. You do not need to do anything else now.'),
           result: { received: true, messageKey: 'move_check.recorded', kind: 'answer' },
@@ -259,6 +262,7 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
 
   const nothingNeeded = () => setPhase({
     kind: 'message',
+    art: 'ended',
     title: txt(copy?.link?.nothingNeeded, 'Nothing more is needed'),
     body: txt(copy?.link?.nothingNeededBody, 'This request is already closed. You do not need to do anything.'),
     result: { received: false, messageKey: 'request.closed', kind: 'answer' },
@@ -273,7 +277,7 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
       const v = await clientRef.current.currentVisit(token);
       if (v.status === 'cancelled') {
         setPhase({
-          kind: 'message', title: txt(copy?.visit?.cancelledTitle, 'Your visit was cancelled'),
+          kind: 'message', art: 'ended', title: txt(copy?.visit?.cancelledTitle, 'Your visit was cancelled'),
           body: txt(copy?.visit?.cancelledBody, 'The agent will not come. You do not need to do anything else now.'),
           result: { received: true, messageKey: 'agent_visit.cancelled', kind: 'answer' },
         });
@@ -364,6 +368,7 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
       }
       setPhase({
         kind: 'message',
+        art: 'all_set',
         title: txt(copy?.link?.recaptureSaved, 'Your address was sent'),
         body: txt(copy?.link?.recaptureSavedBody, 'We will look at it and let you know. You do not need to do anything else now.'),
         result: { received: true, messageKey: 'recapture.saved', kind: 'recapture' },
@@ -535,24 +540,25 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
         await clientRef.current.answerBillHome(token, a);
         setPhase({
           kind: 'message',
+          art: 'all_set',
           title: txt(l?.answered, 'Thank you'),
           body: txt(l?.answeredBody, 'Your answer was sent. You do not need to do anything else now.'),
           result: { received: true, messageKey: 'bill_home.recorded', kind: 'answer' },
         });
       } catch (e) {
         if (e instanceof FlowError && e.serverCode === 'question_not_open') {
-          setPhase({ kind: 'message', title: txt(l?.nothingNeeded, 'Nothing more is needed'), body: txt(l?.nothingNeededBody, 'This request is already closed. You do not need to do anything.'), result: { received: false, messageKey: 'request.closed', kind: 'answer' } });
+          setPhase({ kind: 'message', art: 'ended', title: txt(l?.nothingNeeded, 'Nothing more is needed'), body: txt(l?.nothingNeededBody, 'This request is already closed. You do not need to do anything.'), result: { received: false, messageKey: 'request.closed', kind: 'answer' } });
         } else {
           setPhase({ kind: 'which_is_right', notice: stepRefusedText(e, copy) });
         }
       }
     };
     body = (
-      <ResultFocus title={txt(l?.billHomeTitle, 'Your bill and your home are in different places. Which is right?')} subtitle={phase.notice ?? txt(l?.billHomeSubtitle, 'Choose the answer that fits.')}>
+      <IllustratedResult art="bill" color={theme.primary} title={txt(l?.billHomeTitle, 'Your bill and your home are in different places. Which is right?')} subtitle={phase.notice ?? txt(l?.billHomeSubtitle, 'Choose the answer that fits.')}>
         <SecondaryButton onClick={() => void answer('live_at_bill_address')}>{txt(l?.billHomeLiveThere, "I live at the bill's address")}</SecondaryButton>
         <SecondaryButton onClick={() => void answer('bill_for_another_place')}>{txt(l?.billHomeAnotherPlace, 'The bill is for another place')}</SecondaryButton>
         <SecondaryButton onClick={() => void answer('both_mine')}>{txt(l?.billHomeBoth, 'Both are mine')}</SecondaryButton>
-      </ResultFocus>
+      </IllustratedResult>
     );
   } else if (phase.kind === 'visit') {
     body = (
@@ -590,16 +596,16 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
   } else if (phase.kind === 'message') {
     const m = phase;
     body = (
-      <ResultFocus title={m.title} subtitle={m.body}>
+      <IllustratedResult art={m.art} color={theme.primary} title={m.title} subtitle={m.body}>
         <PrimaryButton color={theme.primary} onClick={() => onResult(m.result)}>{txt(copy?.buttons?.done, 'Done')}</PrimaryButton>
-      </ResultFocus>
+      </IllustratedResult>
     );
   } else if (phase.kind === 'done') {
     const o = checkInOutcomeCopy(phase.result.result, phase.result.messageKey, c);
     body = (
-      <ResultFocus title={o.title} subtitle={o.body}>
+      <IllustratedResult art={checkInOutcomeArt(phase.result.result, o.tone)} color={theme.primary} title={o.title} subtitle={o.body}>
         <PrimaryButton color={theme.primary} onClick={() => onResult({ received: o.tone === 'ok', messageKey: phase.result.messageKey })}>{txt(copy?.buttons?.done, 'Done')}</PrimaryButton>
-      </ResultFocus>
+      </IllustratedResult>
     );
   } else {
     const code = phase.error.serverCode;
@@ -611,16 +617,18 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
         : code === 'conflict' ? txt(l?.addressGone, 'This address is no longer in use')
         : txt(c?.windowEnded, 'This check is already finished');
       body = (
-        <ResultFocus title={title} subtitle="Open the latest message you were sent, or contact the company that asked you to verify.">
+        <IllustratedResult art={code === 'monitoring_not_active' || code === 'conflict' ? 'ended' : 'error'} color={theme.primary} title={title} subtitle="Open the latest message you were sent, or contact the company that asked you to verify.">
           <PrimaryButton color={theme.primary} onClick={() => onError(phase.error)}>{txt(copy?.buttons?.done, 'Done')}</PrimaryButton>
-        </ResultFocus>
+        </IllustratedResult>
       );
     } else {
       // 429 rate_limited: the window's check-in sessions for today are used up.
       const limited = phase.error.serverCode === 'rate_limited';
       const invalid = !notCheckIn && !limited && (phase.error.code === 'token_invalid' || phase.error.code === 'token_expired');
       body = (
-        <ResultFocus
+        <IllustratedResult
+          art="error"
+          color={theme.primary}
           title={notCheckIn ? txt(c?.notACheckIn, 'This link is not for a check-in')
             : limited ? txt(c?.rateLimited, 'No more check-ins can be started today')
             : invalid ? txt(c?.linkInvalid, 'This link has expired or was already used') : txt(copy?.errors?.generic, 'Something went wrong')}
@@ -629,7 +637,7 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
             : invalid ? 'Open the latest message you were sent, or ask for a new link.' : phase.error.message}
         >
           <PrimaryButton color={theme.primary} onClick={() => onError(phase.error)}>{txt(copy?.buttons?.done, 'Done')}</PrimaryButton>
-        </ResultFocus>
+        </IllustratedResult>
       );
     }
   }

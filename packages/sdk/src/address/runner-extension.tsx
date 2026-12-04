@@ -12,7 +12,8 @@
 import type { FlowRunnerExtension, FlowRunExtension, FlowRunHost, FlowRenderContext } from '../flows/extension';
 import { FlowError, type CheckInOutcome, type FlowRunView, type PendingAction } from '../flows/types';
 import { txt } from '../flows/copy';
-import { PrimaryButton, ResultFocus } from '../flows/ui';
+import { PrimaryButton } from '../flows/ui';
+import { IllustratedResult, checkInOutcomeArt } from './illustrations/AddressIllustration';
 import { createAddressRunClient, type AddressRunClient } from './address-client';
 import type { AddressDraft } from './address';
 import { AddressSurface } from './AddressSurface';
@@ -110,9 +111,9 @@ class AddressRun implements FlowRunExtension {
         this.host.options.onCancel?.();
       },
       body: (
-        <ResultFocus title={o.title} subtitle={o.body}>
+        <IllustratedResult art={checkInOutcomeArt(outcome.result, o.tone)} color={ctx.primary} title={o.title} subtitle={o.body}>
           <PrimaryButton color={ctx.primary} onClick={seen}>{txt(ctx.copy?.buttons?.continue, 'Continue')}</PrimaryButton>
-        </ResultFocus>
+        </IllustratedResult>
       ),
     };
   }

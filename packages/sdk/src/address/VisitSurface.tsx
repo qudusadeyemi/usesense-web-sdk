@@ -26,6 +26,7 @@ import { grantConsent } from './consent';
 import { txt } from '../flows/copy';
 import type { PendingAction } from '../flows/types';
 import { PrimaryButton, SecondaryButton, useCopy, useTheme } from '../flows/ui';
+import { AddressIllustration } from './illustrations/AddressIllustration';
 import {
   VISIT_DIRECTIONS_MAX, anotherWayInputs, bandLabel, buildVisitInputs, dayLabel, emptyVisitDraft, nextWorkingDays, readVisitConfig, validateVisitDraft,
   type VisitChangeApi, type VisitDraft, type VisitWait,
@@ -82,6 +83,7 @@ export function VisitSurface({ action, color, busy, serverErrors, api, draft, on
 
   const heading = (text: string, sub?: string) => (
     <div>
+      <AddressIllustration name="visit" color={color} style={{ marginBottom: 14 }} />
       <h1 id={titleId} ref={headingRef} tabIndex={-1} style={{ fontSize: 24, fontWeight: 700, margin: 0, color: t.fg, fontFamily: t.fontDisplay, outline: 'none' }}>{text}</h1>
       {sub && <p style={{ color: t.muted, margin: '6px 0 0', fontFamily: t.fontBody, fontSize: 15 }}>{sub}</p>}
     </div>
@@ -243,7 +245,10 @@ export function VisitBookedSurface({ wait, color, busy, onCheckAgain, changeApi,
   const title = mode === 'change' ? txt(v?.changeTitle, 'Change the times')
     : mode === 'cancel' ? txt(v?.cancelTitle, 'Cancel the visit?')
     : wait.awaitingApproval ? txt(v?.arrangingTitle, 'We are arranging your visit') : txt(v?.bookedTitle, 'Your visit is booked');
-  const h1 = <h1 id={titleId} ref={headingRef} tabIndex={-1} style={{ fontSize: 24, fontWeight: 700, margin: 0, color: t.fg, fontFamily: t.fontDisplay, outline: 'none' }}>{title}</h1>;
+  const h1 = <>
+    <AddressIllustration name="visit" color={color} />
+    <h1 id={titleId} ref={headingRef} tabIndex={-1} style={{ fontSize: 24, fontWeight: 700, margin: 0, color: t.fg, fontFamily: t.fontDisplay, outline: 'none' }}>{title}</h1>
+  </>;
   const noticeLine = notice && <p role="alert" style={{ margin: 0, color: t.warning, fontFamily: t.fontBody, fontSize: 14 }}>{notice}</p>;
   const section = (children: React.ReactNode) => <section aria-labelledby={titleId} style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', maxWidth: 380, textAlign: 'left' }}>{children}</section>;
   const optionStyle = (on: boolean): React.CSSProperties => ({

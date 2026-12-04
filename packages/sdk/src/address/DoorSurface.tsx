@@ -27,6 +27,7 @@ import type { AddressRunClient } from './address-client';
 import { grantConsent, WhatsCollected } from './consent';
 import { txt, type FlowCopy } from '../flows/copy';
 import { PrimaryButton, SecondaryButton, useCopy, useTheme } from '../flows/ui';
+import { AddressIllustration } from './illustrations/AddressIllustration';
 import { visionBlurredText, visionRefusal, visionRefusalText, visionSeenText, type VisionResult } from './vision';
 
 /** What storing one door photo answers: its id, and what the vision check saw when it is on. */
@@ -313,6 +314,8 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
   return (
     <section aria-labelledby={titleId} style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', maxWidth: 420 }}>
       <div>
+        {/* The intro only: once the camera is open, the camera is the picture. */}
+        {phase === 'explain' && <AddressIllustration name="door" color={color} style={{ marginBottom: 14 }} />}
         <h1 id={titleId} ref={headingRef} tabIndex={-1} style={{ fontSize: 24, fontWeight: 700, margin: 0, color: t.fg, fontFamily: t.fontDisplay, outline: 'none' }}>
           {txt(d?.title, 'Show us your front door')}
         </h1>
