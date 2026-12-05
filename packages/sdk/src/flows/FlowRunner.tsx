@@ -26,7 +26,7 @@ import type { CaptureSessionData } from '../types';
 import { createFlowsClient } from './client';
 import { collectDeviceBinding, deviceSignalsNeedsReload, waitForForeground } from './device-signals';
 import { collectWebIntegritySignals } from '../capture/web-integrity';
-import { FlowError, type CameraFacing, type CaptureHints, type FlowRunResult, type FlowRunView, type FormField, type IdTypeOption, type InfoAction, type InfoBulletIcon, type PendingAction, type RunFlowOptions } from './types';
+import { FlowError, type CameraFacing, type CaptureHints, type DocumentRetake, type FlowRunResult, type FlowRunView, type FormField, type IdTypeOption, type InfoAction, type InfoBulletIcon, type PendingAction, type RunFlowOptions } from './types';
 import { assessDocumentFrame, DEFAULT_DOCUMENT_THRESHOLDS, guidanceFor, isCaptureReady } from './capture-quality';
 import { documentUploadPlan, pdfFirstPageToJpegBase64 } from './pdf';
 import { injectBrandFonts, mergeAppearance, useFlowTheme, type FlowAppearance } from './theme';
@@ -458,6 +458,7 @@ function Surface(props: SurfaceProps) {
       camera={action.camera}
       captureMethods={action.captureMethods}
       captureHints={action.captureHints}
+      retake={usableRetake(action.retake)}
       color={props.primary}
       busy={props.busy}
       captureSurface={props.documentCaptureSurface}
@@ -741,8 +742,13 @@ interface TorchCapabilities { torch?: boolean }
  * auto-captures a good frame. Falls back to file upload if the camera is
  * unavailable or the subject prefers it. Shows a retake/confirm step.
  */
-function DocumentSurface({ documentCategory, documentTypes, camera, captureMethods, captureHints, color, busy, captureSurface, onUpload }: {
-  documentCategory: string; documentTypes: string[]; camera?: CameraFacing; captureMethods?: ('camera' | 'upload')[]; captureHints?: CaptureHints;
+/** A retake with words to show, or undefined (a malformed one is ignored, never a blank screen). */
+export function usableRetake(r: DocumentRetake | undefined): DocumentRetake | undefined {
+  return r && typeof r.title === 'string' && r.title.trim() && typeof r.message === 'string' && r.message.trim() ? r : undefined;
+}
+
+function DocumentSurface({ documentCategory, documentTypes, camera, captureMethods, captureHints, retake, color, busy, captureSurface, onUpload }: {
+  documentCategory: string; documentTypes: string[]; camera?: CameraFacing; captureMethods?: ('camera' | 'upload')[]; captureHints?: CaptureHints; retake?: DocumentRetake;
   color: string; busy: boolean; captureSurface: string;
   onUpload: (base64: string, mimeType: string, documentType?: string, captureMethod?: 'camera' | 'upload', captureSource?: CaptureSourceEvidence | null) => void;
 }) {
@@ -756,7 +762,8 @@ function DocumentSurface({ documentCategory, documentTypes, camera, captureMetho
   const streamRef = useRef<MediaStream | null>(null);
   // Client-reported capture-source evidence for the document camera (G03).
   const captureSourceRef = useRef<CaptureSourceEvidence | null>(null);
-  const [mode, setMode] = useState<'camera' | 'upload' | 'review'>(allowCamera ? 'camera' : 'upload');
+  // Asked again: the retake screen first (what happened, why, what to do), the camera after.
+  const [mode, setMode] = useState<'retake' | 'camera' | 'upload' | 'review'>(retake ? 'retake' : allowCamera ? 'camera' : 'upload');
   const [preview, setPreview] = useState<string | null>(null);
   const [guidance, setGuidance] = useState<string | null>(null);
   const [torchAvailable, setTorchAvailable] = useState(false);
@@ -875,6 +882,20 @@ function DocumentSurface({ documentCategory, documentTypes, camera, captureMetho
     <input ref={fileRef} type="file" accept="image/jpeg,image/png,application/pdf" style={{ display: 'none' }}
       onChange={(e) => { const f = e.target.files?.[0]; if (f) onFile(f); e.target.value = ''; }} />
   );
+
+  if (mode === 'retake' && retake) {
+    return (
+      <Centered illustration={<FlowArt name="try_again" color={color} />} title={retake.title} subtitle={retake.message}>
+        {hiddenInput}
+        <PrimaryButton color={color} disabled={busy} onClick={() => (allowCamera ? setMode('camera') : (setMode('upload'), fileRef.current?.click()))}>
+          {allowCamera ? txt(copy?.buttons?.retake, 'Take the photo again') : 'Upload another file'}
+        </PrimaryButton>
+        {allowCamera && allowUpload && (
+          <SecondaryButton disabled={busy} onClick={() => { setMode('upload'); fileRef.current?.click(); }}>{txt(copy?.buttons?.uploadInstead, 'Upload a file instead')}</SecondaryButton>
+        )}
+      </Centered>
+    );
+  }
 
   if (mode === 'review' && preview) {
     return (

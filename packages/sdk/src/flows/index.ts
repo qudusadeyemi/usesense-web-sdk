@@ -51,6 +51,7 @@ export type {
   InfoSecondaryCta,
   IdTypeOption,
   PendingAction,
+  DocumentRetake,
   RunFlowOptions,
   SubjectAddress,
   VisitBand,

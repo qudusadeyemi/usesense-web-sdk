@@ -124,6 +124,14 @@ export type CaptureRung =
   | 'neighbour_match'
   | 'agent_visit';
 
+/** A document capture asked again: the retake screen's words (server proof of address, rule 13). */
+export interface DocumentRetake {
+  reason: 'unreadable' | 'wrong_document' | string;
+  title: string;
+  message: string;
+  retriesLeft: number;
+}
+
 export type PendingAction =
   | { kind: 'capture'; capture: 'face'; toolId?: string; camera?: CameraFacing }
   | {
@@ -144,6 +152,12 @@ export type PendingAction =
       captureMethods?: ('camera' | 'upload')[];
       /** Quality hints for a world-class capture. */
       captureHints?: CaptureHints;
+      /**
+       * Asked again (server proof of address, rule 13): what happened, why and
+       * what to do, shown before the camera. `retriesLeft` counts the tries
+       * after this one.
+       */
+      retake?: DocumentRetake;
     }
   | { kind: 'capture'; capture: 'form'; fields: (string | FormField)[] }
   /**

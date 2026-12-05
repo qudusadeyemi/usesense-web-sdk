@@ -98,7 +98,7 @@ export type {
   FlowErrorCode, FlowOutcome, FlowRunResult, FlowRunState, FlowRunView,
   FormField, FormFieldError, FormFieldType,
   InfoAction, InfoBullet, InfoBulletIcon, InfoCta, InfoSecondaryCta,
-  PendingAction, RunFlowOptions, AppearanceCapture,
+  PendingAction, DocumentRetake, RunFlowOptions, AppearanceCapture,
   SubjectAddress, VisitBand, VisitConfig,
   FlowRunnerExtension, FlowRunExtension, FlowRunHost, FlowRenderContext, FlowExtensionScreen, FlowEndAction,
 } from './flows';

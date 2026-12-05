@@ -204,4 +204,23 @@ describe('the runner', () => {
     expect(uploads[0]).toMatchObject({ mimeType: 'application/pdf', documentType: 'proof_of_address', captureMethod: 'upload' });
     expect(atob(uploads[0].data as string)).toBe('%PDF-1.7 original');
   });
+
+  it('shows the retake screen (what happened, why, what to do) before the camera when a document is asked again', async () => {
+    const doc: PendingAction = {
+      kind: 'capture', capture: 'document', documentCategory: 'proof_of_address', documentType: 'Bank statement', captureMethods: ['camera', 'upload'],
+      retake: { reason: 'wrong_document', title: "That doesn't look like a bank statement", message: 'It looks like an electricity bill. Take a photo of your bank statement.', retriesLeft: 1 },
+    };
+    const gum = vi.fn(async () => { throw new Error('no camera in tests'); });
+    vi.stubGlobal('navigator', { ...navigator, mediaDevices: { getUserMedia: gum } });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(view({ pendingAction: doc, cursorStepId: 'poa' })))));
+    await act(async () => { root.render(<FlowRunner options={{ flowRunId: 'fr_1', sdkToken: 'tok' }} onResult={() => {}} onError={() => {}} />); });
+    await flush();
+    expect(host.textContent).toMatch(/That doesn't look like a bank statement/);
+    expect(host.textContent).toMatch(/It looks like an electricity bill\./);
+    expect(host.textContent).toMatch(/Take the photo again/);
+    expect(host.textContent).toMatch(/Upload a file instead/);
+    expect(gum).not.toHaveBeenCalled();
+    await click('Take the photo again');
+    expect(gum).toHaveBeenCalled();
+  });
 });
