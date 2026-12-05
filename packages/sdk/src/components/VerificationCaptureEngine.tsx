@@ -82,7 +82,7 @@ import {
   relaxGateForChallenge,
   type EndScreen,
 } from '../capture/extra-check';
-import { BottomSheet, BrandHeader, CaptureBrandContext, CaptureLoader, ChallengeOverlay, EndPage, LeaveDialog, PoweredBySense, StoryPage, type CaptureBrand, type ChallengeOverlayState } from './ExtraCheck';
+import { BottomSheet, BrandHeader, CaptureArt, CaptureBrandContext, CaptureLoader, ChallengeOverlay, EndPage, challengeArt, LeaveDialog, PoweredBySense, StoryPage, type CaptureBrand, type ChallengeOverlayState } from './ExtraCheck';
 import { resolveEngineBrand, usePrefersDark } from './capture-brand';
 import { requestChallengeFallback, ChallengeFallbackError } from '../api-client';
 
@@ -3119,6 +3119,7 @@ export const VerificationCaptureEngine: React.FC<VerificationCaptureEngineProps>
         return (
           <StoryPage
             testId={c.title === 'Two quick steps' ? 'primer_two' : 'primer'}
+            art={strings.primer(policyRef.current.challenge_type).two ? 'what_to_expect' : 'face_intro'}
             icon="face"
             tone="info"
             title={c.title}
@@ -3161,8 +3162,9 @@ export const VerificationCaptureEngine: React.FC<VerificationCaptureEngineProps>
           )}
           {/* The camera request keeps the loader: the browser's own prompt is
               the only thing asking, as the system prompt is on native. */}
-          <CaptureLoader />
+          <CaptureArt name="getting_ready" />
           <div className="usesense-xc-loading-title" role="status">{strings.t('primer', 'gettingReady')}</div>
+          <CaptureLoader />
           <PoweredBySense />
         </div>
       )}
@@ -3448,6 +3450,7 @@ export const VerificationCaptureEngine: React.FC<VerificationCaptureEngineProps>
             <BottomSheet
               testId={`xc_${stepUpRef.current.challenge.type}`}
               icon={stepUpRef.current.challenge.type === 'head_turn' ? 'turn' : 'dot'}
+              art={challengeArt(stepUpRef.current.challenge.type)}
               tone="extra"
               title={strings.t('extraCheck', 'sheetTitle')}
               body={xcSentence}
@@ -3460,6 +3463,7 @@ export const VerificationCaptureEngine: React.FC<VerificationCaptureEngineProps>
           {guided && phase === 'upload-failed' && (
             <BottomSheet
               testId="upload_failed"
+              art="try_again"
               icon="upload"
               tone="warning"
               title={strings.t('upload', 'failedTitle')}

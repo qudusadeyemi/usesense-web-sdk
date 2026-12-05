@@ -103,6 +103,16 @@ export interface FlowCopy {
     cameraBlocked?: string; cameraFailed?: string; uploading?: string; uploadFailed?: string;
     accuracy?: string; noLocation?: string; photoCount?: string; photoAlt?: string; skip?: string;
     locationAsk?: string; finishingLocation?: string; opening?: string;
+    /**
+     * The address vision check (haa-vision-contract.md): retake reasons
+     * (door.retake.blur_failed, door.retake.interior, door.retake.shop_front),
+     * the try-again line (door.vision_unavailable), and what the check saw on
+     * each photo (DR-16). `blurred` is shown only for a photo the check
+     * blurred. `{what}` and `{text}` placeholders.
+     */
+    retakeBlurFailed?: string; retakeInterior?: string; retakeShopFront?: string; visionUnavailable?: string;
+    sawTitle?: string; sawThis?: string; sawSignboard?: string; blurred?: string;
+    sawDwelling?: string; sawShop?: string; sawGate?: string; sawStreet?: string; sawScreen?: string; sawInterior?: string;
   };
 
   /**
@@ -139,7 +149,7 @@ export interface FlowCopy {
   };
 
   /**
-   * A prompt link that is not a window check-in (`flows.checkIn`): a
+   * A prompt link that is not a window check-in (`AddressCheck.open`): a
    * reviewer's request, a dispute update, a monitoring refresh or move
    * question, and re-entering the address.
    */

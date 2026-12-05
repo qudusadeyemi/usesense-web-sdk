@@ -15,6 +15,16 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.mjs",
       "require": "./dist/index.js"
+    },
+    "./address": {
+      "types": "./dist/address.d.ts",
+      "import": "./dist/address.mjs",
+      "require": "./dist/address.js"
+    }
+  },
+  "typesVersions": {
+    "*": {
+      "address": ["./dist/address.d.ts"]
     }
   },
   "files": [

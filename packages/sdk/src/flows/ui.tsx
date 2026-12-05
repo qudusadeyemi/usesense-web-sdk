@@ -151,10 +151,16 @@ export function FieldRow({ field, value, error, color, busy, onChange }: {
   );
 }
 
-export function Centered({ title, subtitle, children }: { title: string; subtitle?: string; children?: React.ReactNode }) {
+export function Centered({ title, subtitle, illustration, children }: {
+  title: string; subtitle?: string;
+  /** Page art above the title (decorative; see ui/illustration). */
+  illustration?: React.ReactNode;
+  children?: React.ReactNode;
+}) {
   const t = useTheme();
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, maxWidth: 380, textAlign: 'center' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, maxWidth: 380, textAlign: 'center', ...(illustration ? { width: '100%' } : {}) }}>
+      {illustration}
       <h1 style={{ fontSize: 24, fontWeight: 700, margin: 0, color: t.fg, fontFamily: t.fontDisplay, letterSpacing: '-0.01em' }}>{title}</h1>
       {subtitle && <p style={{ color: t.muted, margin: 0, fontFamily: t.fontBody, fontSize: 15 }}>{subtitle}</p>}
       {children && <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: '100%' }}>{children}</div>}
@@ -166,14 +172,26 @@ export function Centered({ title, subtitle, children }: { title: string; subtitl
  * An outcome screen whose heading takes focus when it appears or changes, so
  * a screen reader reads the outcome out instead of losing its place.
  */
-export function ResultFocus({ title, subtitle, children }: { title: string; subtitle: string; children: React.ReactNode }) {
+export function ResultFocus({ title, subtitle, illustration, children }: {
+  title: string; subtitle: string;
+  /** Page art above the title, outside the live region (only the words are read out). */
+  illustration?: React.ReactNode;
+  children: React.ReactNode;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const h = ref.current?.querySelector<HTMLElement>('h1');
     h?.setAttribute('tabindex', '-1');
     h?.focus();
   }, [title]);
-  return <div ref={ref} role="status" aria-live="polite"><Centered title={title} subtitle={subtitle}>{children}</Centered></div>;
+  const focus = <div ref={ref} role="status" aria-live="polite"><Centered title={title} subtitle={subtitle}>{children}</Centered></div>;
+  if (!illustration) return focus;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, width: '100%', maxWidth: 380 }}>
+      {illustration}
+      {focus}
+    </div>
+  );
 }
 
 export function PrimaryButton({ color, disabled, onClick, children }: { color: string; disabled?: boolean; onClick?: () => void; children: React.ReactNode }) {

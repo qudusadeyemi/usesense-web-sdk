@@ -12,7 +12,7 @@
 
 import { SDK_CAPABILITIES } from '../capture/step-up-round';
 import type { DeviceBinding } from './device-signals';
-import { runnerCapabilities } from './capabilities';
+import { runnerCapabilities } from './extension';
 import { FlowError, type FlowRunView, type SubjectAddress } from './types';
 import { resolveClientContext } from '../client-context';
 import { apiOrigin } from '../utils/api-base';
@@ -51,6 +51,11 @@ export interface UploadDocumentResponse {
    *  wrong ('too_large', 'incomplete'): only the server knows the limit that
    *  was exceeded, or that the bytes arrived cut short. */
   message?: string;
+  /**
+   * The address vision check's result for a frontage or door photo, when the
+   * check is on (haa-vision-contract.md section 4). Read with readVision.
+   */
+  vision?: unknown;
 }
 
 export interface FlowsClient {
@@ -62,10 +67,11 @@ export interface FlowsClient {
   /**
    * Start a face capture. `deviceBinding` (the device fingerprint inputs) lets
    * the server reuse a Device Trust check from earlier in the run only when it
-   * came from this device. `purpose` marks the selfie of a check-in (spec
+   * came from this device. `purpose` marks a face capture made for an
+   * extension's step (the address entry's check-in sends `check_in`, spec
    * 8.9, SDK-32); omitted for every other face capture.
    */
-  initSession(toolId?: string, deviceBinding?: DeviceBinding | null, purpose?: 'check_in'): Promise<InitSessionResponse>;
+  initSession(toolId?: string, deviceBinding?: DeviceBinding | null, purpose?: string): Promise<InitSessionResponse>;
   uploadDocument(payload: {
     data: string;
     mimeType: string;
@@ -173,8 +179,8 @@ export function createFlowsClient(opts: FlowsClientOptions): FlowsClient {
   return {
     // Both declare every capability: device_signals_v1 so a Device Trust step
     // is served as a device capture rather than settled from the network
-    // alone, location_v1 so a location step is served at all, and the Human
-    // at Address kinds this page can complete (capabilities.ts).
+    // alone, and those of each registered runner extension (extension.ts),
+    // such as the Human at Address kinds of the address entry.
     get: () => send<FlowRunView>({ method: 'GET', suffix: `?caps=${capabilities.join(',')}` }),
     advance: (inputs) => send<FlowRunView>({ method: 'POST', suffix: '/advance', body: { inputs, client: { capabilities } } }),
     submitDeviceSignals: (nonce, channelIntegrity) => send<FlowRunView>({
