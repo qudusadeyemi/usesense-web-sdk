@@ -18,6 +18,7 @@
 
 import type { Environment } from './types';
 import { apiV1Base } from './utils/api-base';
+import { UPLOAD_LIMITS, UploadNetworkError, isAbortError, retryAfterMs, sendOnce, defaultTransport, type TransportResponse } from './upload/transport';
 
 
 // ============================================================================
@@ -175,6 +176,14 @@ export interface SubmitDocumentImageParams {
   image: DocumentImage;
   side: DocumentSide;
   apiBaseUrl?: string;
+  /** The upload queue's signal (cancel). Without one the request has the 120 s total limit. */
+  signal?: AbortSignal;
+  /** Sent as `X-Idempotency-Key`, the same on every attempt of one item. */
+  idempotencyKey?: string;
+  /** Bytes of the image sent so far, and its size. */
+  onProgress?: (sent: number, total: number) => void;
+  /** The last byte went out: the server is reading it. */
+  onBodySent?: () => void;
 }
 
 /**
@@ -213,14 +222,32 @@ export async function submitDocumentImage(
   if (params.session.idSubtype) {
     headers['x-id-subtype'] = params.session.idSubtype;
   }
+  if (params.idempotencyKey) headers['x-idempotency-key'] = params.idempotencyKey;
 
-  const res = await fetch(`${base}/documents/extract`, {
-    method: 'POST',
-    headers,
-    body: params.image.blob,
-  });
-
-  const body = await readJson(res, 'submit document image');
+  // Through the upload transport: byte progress, the idle timeout, the
+  // queue's signal. Same request as before.
+  let r: TransportResponse;
+  try {
+    r = await sendOnce(defaultTransport(), {
+      url: `${base}/documents/extract`,
+      method: 'POST',
+      headers,
+      body: params.image.blob,
+      signal: params.signal,
+      onUploadProgress: params.onProgress,
+      onBodySent: params.onBodySent,
+    }, { idleTimeoutMs: UPLOAD_LIMITS.idleTimeoutMs, timeoutMs: params.signal ? undefined : UPLOAD_LIMITS.totalTimeoutMs });
+  } catch (e) {
+    if (isAbortError(e) || e instanceof UploadNetworkError) throw e;
+    throw new UploadNetworkError(e instanceof Error ? e.message : 'Network unavailable');
+  }
+  let body: any = {};
+  try { body = JSON.parse(r.text); } catch { /* not JSON */ }
+  if (r.status < 200 || r.status >= 300) {
+    const msg = body?.error?.message || body?.message || `submit document image failed (${r.status})`;
+    // status and retryAfterMs let the upload queue retry a 5xx or 429.
+    throw Object.assign(new Error(msg), { status: r.status, retryAfterMs: r.status === 429 ? retryAfterMs(r.header('retry-after')) : null });
+  }
   return toDocumentResult(body);
 }
 

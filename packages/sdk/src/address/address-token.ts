@@ -27,7 +27,8 @@
 import { SDK_CAPABILITIES } from '../capture/step-up-round';
 import { resolveClientContext } from '../client-context';
 import { apiOrigin } from '../utils/api-base';
-import { readError, type InitSessionResponse } from '../flows/client';
+import { readError, readTransportError, type InitSessionResponse, type UploadRequestOptions } from '../flows/client';
+import { REQUEST_TIMEOUT_MS, UPLOAD_LIMITS, isAbortError, sendOnce, transportFor, type TransportResponse } from '../upload/transport';
 import { FlowError, type SubjectAddress } from '../flows/types';
 import type { WireBurst } from './check-in';
 import type { AddressProfileResponse, AddressRegionListing, ConsentBody } from './address-client';
@@ -303,7 +304,7 @@ export interface AddressTokenClient {
   profile(token: AddressToken, country: string): Promise<AddressProfileResponse>;
   regions(token: AddressToken, query: { country: string; parent?: string | null; q?: string | null }): Promise<AddressRegionListing>;
   /** A proof of address for a reviewer's request or a dispute (multipart, the original bytes). */
-  uploadDocument(token: AddressToken, upload: ClaimDocumentUpload): Promise<ClaimDocumentAnswer>;
+  uploadDocument(token: AddressToken, upload: ClaimDocumentUpload, attempt?: UploadRequestOptions): Promise<ClaimDocumentAnswer>;
   /** The answer to "Which is right?" (POST .../answers, question bill_home). 204. */
   answerBillHome(token: AddressToken, answer: BillHomeAnswer): Promise<void>;
   /** "Change or cancel" on a booked visit, under the address token. */
@@ -338,6 +339,9 @@ export function createAddressTokenClient(opts: { apiBaseUrl?: string; fetcher?: 
     let res: Response;
     // A FormData body sets its own multipart content type.
     const form = typeof FormData !== 'undefined' && body instanceof FormData;
+    // Every request has a limit: a fetch with none can hang the screen forever.
+    const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctl ? setTimeout(() => ctl.abort(), REQUEST_TIMEOUT_MS) : undefined;
     try {
       res = await f(`${origin}${path}`, {
         method,
@@ -345,9 +349,12 @@ export function createAddressTokenClient(opts: { apiBaseUrl?: string; fetcher?: 
         body: method === 'POST' ? (form ? body as FormData : JSON.stringify(body)) : undefined,
         // The token is a header the page set; nothing for the browser to store.
         credentials: 'omit',
+        ...(ctl ? { signal: ctl.signal } : {}),
       });
     } catch (e) {
-      throw new FlowError('network_unavailable', e instanceof Error ? e.message : 'Network unavailable');
+      throw new FlowError('network_unavailable', ctl?.signal.aborted ? 'The request timed out' : e instanceof Error ? e.message : 'Network unavailable');
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
     if (!res.ok) {
       const err = await readError(res);
@@ -356,6 +363,30 @@ export function createAddressTokenClient(opts: { apiBaseUrl?: string; fetcher?: 
       throw err;
     }
     return (noContent || res.status === 204 ? undefined : await res.json()) as T;
+  }
+
+  // A proof of address: multipart, the original bytes (wire format
+  // unchanged), through the upload transport for byte progress, the idle
+  // timeout and the queue's signal. The route honours Idempotency-Key.
+  async function sendFile<T>(path: string, form: FormData, token: string, o: UploadRequestOptions = {}): Promise<T> {
+    let r: TransportResponse;
+    try {
+      r = await sendOnce(transportFor(opts.fetcher), {
+        url: `${origin}${path}`,
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, ...(o.idempotencyKey ? { 'idempotency-key': o.idempotencyKey } : {}) },
+        body: form,
+        signal: o.signal,
+        onUploadProgress: o.onProgress,
+        onBodySent: o.onBodySent,
+        credentials: 'omit',
+      }, { idleTimeoutMs: UPLOAD_LIMITS.idleTimeoutMs, timeoutMs: o.signal ? undefined : UPLOAD_LIMITS.totalTimeoutMs });
+    } catch (e) {
+      if (isAbortError(e)) throw e;
+      throw new FlowError('network_unavailable', e instanceof Error ? e.message : 'Network unavailable');
+    }
+    if (r.status < 200 || r.status >= 300) throw readTransportError(r);
+    return JSON.parse(r.text) as T;
   }
   return {
     exchange: async (code, binding) => {
@@ -401,7 +432,7 @@ export function createAddressTokenClient(opts: { apiBaseUrl?: string; fetcher?: 
       if (q) p.set('q', q);
       return send<AddressRegionListing>(`${claimBase(t)}/regions?${p.toString()}`, undefined, t.token, false, 'GET');
     },
-    uploadDocument: (t, u) => {
+    uploadDocument: (t, u, attempt) => {
       const fd = new FormData();
       fd.append('file', u.file, u.fileName);
       fd.append('captureMethod', u.captureMethod);
@@ -410,7 +441,7 @@ export function createAddressTokenClient(opts: { apiBaseUrl?: string; fetcher?: 
       fd.append('consent_text_version', u.consent.textVersion);
       fd.append('consent_locale', u.consent.locale);
       fd.append('consent_screen_id', u.consent.screenId);
-      return send<ClaimDocumentAnswer>(`${claimBase(t)}/documents`, fd, t.token);
+      return sendFile<ClaimDocumentAnswer>(`${claimBase(t)}/documents`, fd, t.token, attempt);
     },
     answerBillHome: async (t, answer) => {
       await send<void>(`${claimBase(t)}/answers`, { question: 'bill_home', answer }, t.token, true);
