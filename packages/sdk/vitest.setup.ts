@@ -10,4 +10,4 @@ setDefaultTransport(fetchTransport());
 // queues with the real limits.
 import { configureSharedUploadQueue } from './src/upload/queue';
 
-configureSharedUploadQueue({ limits: { backoffsMs: [1, 1, 1] } });
+configureSharedUploadQueue({ limits: { backoffsMs: [1, 1, 1], inProgressBackoffsMs: [1, 1, 1] } });

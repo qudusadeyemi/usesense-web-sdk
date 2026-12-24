@@ -163,7 +163,7 @@ export function UploadInlineCard(p: UploadInlineCardProps) {
   const hint = phase === 'checking'
     ? uploadText(copy, p.longCheck ? 'checkingHintLong' : 'checkingHint')
     : phase === 'paused' ? uploadText(copy, 'offline') : null;
-  const slowLine = s && (phase === 'sending' || phase === 'checking') && s.slow > 0 ? uploadText(copy, s.slow === 2 ? 'verySlow' : 'slow') : null;
+  const slowLine = s && (phase === 'sending' || phase === 'checking') && s.slow > 0 ? uploadText(copy, s.slow === 2 && phase === 'sending' ? 'verySlow' : 'slow') : null;
   const showRetrying = s?.state.phase === 'retrying' && s.state.attempt >= 3;
   const message = s && bad ? stageText(copy, s) : null;
   const tile = 56;
@@ -222,7 +222,8 @@ export function UploadInlineCard(p: UploadInlineCardProps) {
 
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
         {s?.slow === 2 && (phase === 'sending' || phase === 'checking') && p.onKeepWaiting && <LinkButton t={t} tone={t.fg} onClick={p.onKeepWaiting}>{uploadText(copy, 'keepWaiting')}</LinkButton>}
-        {s?.slow === 2 && (phase === 'sending' || phase === 'checking') && p.onRetry && <LinkButton t={t} tone={p.color} onClick={p.onRetry}>{uploadText(copy, 'retry')}</LinkButton>}
+        {/* Try again only while the body is still going out: once checking, the server is working on it. */}
+        {s?.slow === 2 && phase === 'sending' && p.onRetry && <LinkButton t={t} tone={p.color} onClick={p.onRetry}>{uploadText(copy, 'retry')}</LinkButton>}
         {phase === 'failed' && p.onRetry && <LinkButton t={t} tone={p.color} onClick={p.onRetry}>{uploadText(copy, 'retry')}</LinkButton>}
         {phase === 'needsRetake' && p.onRetake && <LinkButton t={t} tone={p.color} onClick={p.onRetake}>{p.retakeLabel ?? uploadText(copy, 'retake', { n: 1 })}</LinkButton>}
         {(phase === 'queued' || phase === 'preparing' || phase === 'sending' || phase === 'retrying' || phase === 'paused' || phase === 'checking') && p.onCancel && (

@@ -10,10 +10,12 @@
  *   completed                     done (its document_id advances the step)
  *   failed: unreadable, too_large needsRetake, in the server's words
  *   failed: provider, incomplete  retried like a 5xx (the photo was fine)
+ *   409 upload_in_progress        the same key is still being checked: wait, ask again
  *   409 / "not awaiting a document"  the run moved on: refresh it
  *
- * The documents route ignores Idempotency-Key, so the queue retries only
- * when no response came, or on a 5xx or 429 (SPEC section 2).
+ * The documents route honours Idempotency-Key: a repeat with the same key
+ * replays the first answer. The queue re-sends, same key, only when no
+ * response came (also after the whole body was sent) or on a 5xx or 429.
  */
 
 import { txt, type FlowCopy } from './copy';
@@ -53,6 +55,8 @@ export function documentRefusalText(r: Pick<UploadDocumentResponse, 'reason' | '
 /** A 409 or a "not awaiting a document" answer: the run is elsewhere now. */
 export function isRunStateError(e: unknown): boolean {
   if (!(e instanceof FlowError)) return false;
+  // The same upload still being worked on is not a run-state change: the queue waits and asks again.
+  if (e.serverCode === 'upload_in_progress') return false;
   if (e.status === 409) return true;
   return /not[_ ]awaiting/i.test(`${e.serverCode ?? ''} ${e.message}`);
 }

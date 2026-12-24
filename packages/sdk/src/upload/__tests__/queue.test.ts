@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UploadQueue, UploadRetakeError, classifyUploadError, type Connectivity, type UploadAttempt } from '../queue';
-import { UPLOAD_LIMITS, UploadNetworkError, retryAfterMs, sendOnce, type Transport } from '../transport';
+import { UPLOAD_LIMITS, UploadNetworkError, fetchTransport, retryAfterMs, sendOnce, type Transport } from '../transport';
 import { subscribeUploadEvents, type UploadEvent } from '../events';
 
 function fakeConnectivity(online = true) {
@@ -178,15 +178,106 @@ describe('UploadQueue', () => {
     expect(local.length).toBe(seen.length);
   });
 
-  it('Try again after a failure starts afresh', async () => {
+  it('Try again after a failure sends the same bytes with the same key and says started again', async () => {
+    const seen: UploadEvent[] = [];
+    const un = subscribeUploadEvents((e) => seen.push(e));
     const q = new UploadQueue({ connectivity: fakeConnectivity(), limits: { backoffsMs: [] } });
-    let n = 0;
-    const h = q.add({ kind: 'document', send: async () => { if (++n === 1) throw http(500); return 'ok'; } });
+    const keys: string[] = [];
+    const h = q.add({ kind: 'document', send: async (_p, a) => { keys.push(a.idempotencyKey); if (keys.length === 1) throw http(500); return 'ok'; } });
     await vi.advanceTimersByTimeAsync(0);
     expect(h.snapshot().state.phase).toBe('failed');
     h.retry();
     await vi.advanceTimersByTimeAsync(0);
+    un();
     expect(await h.result()).toBe('ok');
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+    const mine = seen.filter((e) => e.data.item_id === h.id).map((e) => e.type);
+    expect(mine).toEqual(['UPLOAD_STARTED', 'UPLOAD_FAILED', 'UPLOAD_STARTED', 'UPLOAD_COMPLETED']);
+  });
+
+  it('a new item (a retake, new bytes) gets a new key', () => {
+    const q = new UploadQueue({ connectivity: fakeConnectivity() });
+    const a = q.add({ kind: 'door_photo', send: () => new Promise(() => {}) });
+    const b = q.add({ kind: 'door_photo', send: () => new Promise(() => {}) });
+    expect((a as unknown as { idempotencyKey: string }).idempotencyKey).not.toBe((b as unknown as { idempotencyKey: string }).idempotencyKey);
+    a.cancel(); b.cancel();
+  });
+
+  it('never aborts or offers a restart while checking: only the budget ends it', async () => {
+    const q = new UploadQueue({ connectivity: fakeConnectivity() });
+    let aborted = 0;
+    let calls = 0;
+    const h = q.add({
+      kind: 'document',
+      send: (_p, a) => new Promise((_r, reject) => {
+        calls++;
+        a.onProgress(10, 10);
+        a.signal.addEventListener('abort', () => { aborted++; reject(Object.assign(new Error('a'), { name: 'AbortError' })); });
+      }),
+    });
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(h.snapshot()).toMatchObject({ state: { phase: 'checking' }, slow: 2 });
+    h.retry(); // ignored while checking
+    await vi.advanceTimersByTimeAsync(0);
+    expect(aborted).toBe(0);
+    expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(89_000);
+    expect(h.snapshot().state).toMatchObject({ phase: 'failed', reason: 'timeout', retryable: true });
+    expect(calls).toBe(1);
+  });
+
+  it('a restart while sending does not reset the retries spent', async () => {
+    const q = new UploadQueue({ connectivity: fakeConnectivity() });
+    let calls = 0;
+    const h = q.add({
+      kind: 'door_photo',
+      send: (_p, a) => new Promise((_r, reject) => {
+        calls++;
+        if (calls <= 3) { reject(http(503)); return; }
+        a.signal.addEventListener('abort', () => reject(Object.assign(new Error('a'), { name: 'AbortError' })));
+      }),
+    });
+    await vi.advanceTimersByTimeAsync(3_000); // three 503s, backoffs 1 s and 2 s spent, waiting 4 s
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(calls).toBe(4);
+    h.retry(); // the restart: a fifth attempt, the retries already spent
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(5);
+    expect(h.snapshot().state.phase).toBe('sending');
+    h.cancel();
+  });
+
+  it('waits out 409 upload_in_progress (2, 4, 8 s) and asks again with the same key, not a failure', async () => {
+    const q = new UploadQueue({ connectivity: fakeConnectivity() });
+    const keys: string[] = [];
+    const t0 = Date.now();
+    const at: number[] = [];
+    const h = q.add({ kind: 'document', send: async (_p, a) => {
+      keys.push(a.idempotencyKey); at.push(Date.now() - t0);
+      if (keys.length <= 4) throw http(409, { serverCode: 'upload_in_progress', retryAfterMs: 2000 });
+      return 'replayed';
+    } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.snapshot().state.phase).toBe('checking');
+    await vi.advanceTimersByTimeAsync(2000 + 4000 + 8000 + 8000);
+    expect(await h.result()).toBe('replayed');
+    expect(at).toEqual([0, 2000, 6000, 14000, 22000]);
+    expect(new Set(keys).size).toBe(1);
+  });
+
+  it('re-sends after the body was sent when no response came, same key', async () => {
+    const q = new UploadQueue({ connectivity: fakeConnectivity() });
+    const keys: string[] = [];
+    const h = q.add({ kind: 'document', send: async (_p, a) => {
+      keys.push(a.idempotencyKey);
+      a.onProgress(10, 10);
+      if (keys.length === 1) throw new UploadNetworkError('connection dropped');
+      return 'ok';
+    } });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await h.result()).toBe('ok');
+    expect(keys).toEqual([keys[0], keys[0]]);
   });
 });
 
@@ -213,6 +304,15 @@ describe('sendOnce idle timeout', () => {
     const e = await caught;
     expect(e).toBeInstanceOf(UploadNetworkError);
     expect((e as UploadNetworkError).reason).toBe('idle');
+  });
+
+  it('gives a transport that cannot report progress (an injected fetch) no idle timeout', async () => {
+    let answer!: (r: Response) => void;
+    const fetcher = vi.fn(() => new Promise<Response>((r) => { answer = r; }));
+    const p = sendOnce(fetchTransport(fetcher as unknown as typeof fetch), { url: 'u', method: 'POST', headers: {}, body: 'x' });
+    await vi.advanceTimersByTimeAsync(60_000);
+    answer(new Response('{}', { status: 200 }));
+    await expect(p).resolves.toMatchObject({ status: 200 });
   });
 
   it('does not time out while the server checks a fully sent body', async () => {

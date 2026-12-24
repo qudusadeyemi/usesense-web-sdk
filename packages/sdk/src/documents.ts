@@ -244,10 +244,15 @@ export async function submitDocumentImage(
   let body: unknown = {};
   try { body = JSON.parse(r.text); } catch { /* not JSON */ }
   if (r.status < 200 || r.status >= 300) {
-    const b = (body ?? {}) as { error?: { message?: string }; message?: string };
+    const b = (body ?? {}) as { error?: { message?: string; code?: string }; message?: string; code?: string };
     const msg = b.error?.message || b.message || `submit document image failed (${r.status})`;
     // status and retryAfterMs let the upload queue retry a 5xx or 429.
-    throw Object.assign(new Error(msg), { status: r.status, retryAfterMs: r.status === 429 ? retryAfterMs(r.header('retry-after')) : null });
+    // serverCode lets it wait out a 409 upload_in_progress with the same key.
+    throw Object.assign(new Error(msg), {
+      status: r.status,
+      serverCode: b.code ?? b.error?.code,
+      retryAfterMs: r.status === 429 || r.status === 409 ? retryAfterMs(r.header('retry-after')) : null,
+    });
   }
   return toDocumentResult(body);
 }

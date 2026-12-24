@@ -152,8 +152,9 @@ export function readTransportError(r: TransportResponse): FlowError {
   let body: Parameters<typeof errorFromBody>[1] = {};
   try { body = JSON.parse(r.text); } catch { /* non-JSON body */ }
   const err = errorFromBody(r.status, body);
-  // The upload queue honours a 429's Retry-After (clamped to 10 s).
-  if (r.status === 429) Object.defineProperty(err, 'retryAfterMs', { value: retryAfterMs(r.header('retry-after')), enumerable: false });
+  // The upload queue honours the Retry-After of a 429 and of a 409
+  // upload_in_progress (the same key still being worked on), clamped to 10 s.
+  if (r.status === 429 || r.status === 409) Object.defineProperty(err, 'retryAfterMs', { value: retryAfterMs(r.header('retry-after')), enumerable: false });
   return err;
 }
 

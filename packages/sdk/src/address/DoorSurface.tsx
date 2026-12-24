@@ -283,7 +283,10 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
         setStatus('');
         shutterRef.current?.focus();
       } else if (p === 'failed') {
-        setStatus(txt(d?.uploadFailed, 'That photo did not upload. Take it again.'));
+        // A network fault keeps the photo for Try again; a refused one is taken again.
+        setStatus(snap.state.retryable
+          ? uploadText(copyRef.current?.upload, 'failed', { item: uploadText(copyRef.current?.upload, 'itemPhoto') })
+          : txt(d?.uploadFailed, 'That photo did not upload. Take it again.'));
       }
     });
   };
@@ -327,10 +330,11 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
   };
 
   /**
-   * Continue without photos. After a camera that would not open, with the
-   * contract's reason for it; after uploads that failed, as `unavailable`
-   * (the contract allows `camera_error` only with `photos: []`, and a photo
-   * that cannot be stored is a camera that cannot give one).
+   * Continue without photos, with the contract's `camera_error` (`denied`
+   * or `unavailable`, only with `photos: []`). Offered after a camera that
+   * would not open, and after photos the server would not store at all.
+   * Never after a network fault: the contract has no reason for one, and
+   * the photos are kept for Try again.
    */
   const skip = (reason: string = errorReason) => {
     stopCamera();
@@ -345,8 +349,12 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
   const stored = shots.filter((s) => shotPhase(s) === 'done').length;
   // Photos still sending count: "Use these photos" waits for them.
   const ready = stored + shots.filter(inFlight).length >= minPhotos && (stored > 0 || uploading);
-  // An upload failed and the photos stored are not enough to go on: a way out.
-  const stuck = shots.some((s) => shotPhase(s) === 'failed') && !ready && !uploading;
+  // Every photo failed in a way Try again cannot fix (the server would not
+  // store it) and none is stored: a way out. A network failure (retryable)
+  // keeps its photo with Try again, and a stored photo is never thrown away.
+  const failed = shots.filter((s) => shotPhase(s) === 'failed');
+  const unstorable = (s: Shot) => { const st = s.handle.snapshot().state; return st.phase === 'failed' && !st.retryable; };
+  const stuck = failed.length > 0 && failed.every(unstorable) && stored === 0 && !uploading;
   const held = busy || phase === 'submitting' || finishing;
 
   return (

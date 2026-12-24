@@ -184,6 +184,14 @@ describe('documentUploadSpec', () => {
     await expect(spec.send(p, attempt())).rejects.toBeInstanceOf(RunStateChangedError);
   });
 
+  it('a 409 upload_in_progress is not a run state change: the queue waits for it', async () => {
+    const uploadDocument = vi.fn(async () => { throw new FlowError('unknown', 'still working', 'upload_in_progress', undefined, 409); });
+    const spec = documentUploadSpec({ client: { uploadDocument }, source: { from: 'camera', frame: new Blob(['x']) }, documentCategory: 'passport', imageEnv });
+    const e = await spec.send({ data: 'B', mimeType: 'image/jpeg' }, attempt()).catch((x) => x);
+    expect(e).not.toBeInstanceOf(RunStateChangedError);
+    expect(e).toMatchObject({ status: 409, serverCode: 'upload_in_progress' });
+  });
+
   it('an image that cannot be decoded asks for a retake', async () => {
     const spec = documentUploadSpec({ client: { uploadDocument: vi.fn() }, source: { from: 'file', file: new File(['x'], 'a.jpg', { type: 'image/jpeg' }) }, documentCategory: 'passport', imageEnv: { decode: async () => { throw new Error('bad'); } } });
     await expect(spec.prepare!(new AbortController().signal)).rejects.toBeInstanceOf(UploadRetakeError);

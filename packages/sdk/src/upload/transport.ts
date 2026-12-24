@@ -13,8 +13,9 @@
  * as a network error, which the queue retries. Once the last byte is sent the
  * attempt waits for the server (the "checking" stage) and is bounded by the
  * item's total budget instead: a document check can legitimately take 20 s
- * with nothing moving, and a non-idempotent route must not be retried after
- * the server has the whole body.
+ * with nothing moving, so the attempt is never aborted on its own once the
+ * server has the whole body. A transport that cannot see bytes (fetch) gets
+ * no idle timer at all.
  */
 
 /** Time limits for every upload (SPEC section 2). */
@@ -27,6 +28,12 @@ export const UPLOAD_LIMITS = {
   backoffsMs: [1000, 2000, 4000] as readonly number[],
   /** A 429's Retry-After is honoured up to this, ms. */
   retryAfterCapMs: 10_000,
+  /**
+   * Waits after a 409 `upload_in_progress` (the server is still working on
+   * the same key), ms; the last repeats. Never counted as a retry: only the
+   * item's budget ends them.
+   */
+  inProgressBackoffsMs: [2000, 4000, 8000] as readonly number[],
   /** No progress for this long shows `upload.slow`, ms. */
   slowAfterMs: 8_000,
   /** No progress for this long shows `upload.verySlow` with Keep waiting / Try again, ms. */
@@ -61,8 +68,12 @@ export interface TransportResponse {
   text: string;
 }
 
-/** Sends one request. Rejects with UploadNetworkError when no response came, AbortError when aborted. */
-export type Transport = (req: TransportRequest) => Promise<TransportResponse>;
+/**
+ * Sends one request. Rejects with UploadNetworkError when no response came,
+ * AbortError when aborted. `reportsProgress: false` marks a transport that
+ * cannot see bytes going out (fetch): it gets no idle timeout.
+ */
+export type Transport = ((req: TransportRequest) => Promise<TransportResponse>) & { reportsProgress?: boolean };
 
 /** No response was received (network down, connection reset, stalled). Safe to retry. */
 export class UploadNetworkError extends Error {
@@ -96,7 +107,7 @@ export function bodySize(body: TransportRequest['body']): number {
 
 /** XHR transport: real `upload.onprogress` bytes. */
 export function xhrTransport(): Transport {
-  return (req) => new Promise<TransportResponse>((resolve, reject) => {
+  const t: Transport = (req) => new Promise<TransportResponse>((resolve, reject) => {
     if (req.signal?.aborted) { reject(abortError()); return; }
     const xhr = new XMLHttpRequest();
     xhr.open(req.method, req.url, true);
@@ -127,6 +138,8 @@ export function xhrTransport(): Transport {
     xhr.onabort = () => finish(() => reject(abortError()));
     xhr.send(req.body ?? null);
   });
+  t.reportsProgress = true;
+  return t;
 }
 
 /**
@@ -135,7 +148,7 @@ export function xhrTransport(): Transport {
  * defaults to the global fetch, read at call time.
  */
 export function fetchTransport(fetcher?: typeof fetch): Transport {
-  return async (req) => {
+  const t: Transport = async (req) => {
     const f = fetcher ?? globalThis.fetch.bind(globalThis);
     let res: Response;
     try {
@@ -159,6 +172,10 @@ export function fetchTransport(fetcher?: typeof fetch): Transport {
       : '';
     return { status: res.status, header: (n) => res.headers?.get?.(n) ?? null, text };
   };
+  // No bytes to watch: an idle timer would run through the whole request
+  // and cut off a long server check. The item's budget is the only limit.
+  t.reportsProgress = false;
+  return t;
 }
 
 let defaultOverride: Transport | null = null;
@@ -194,7 +211,8 @@ export interface SendOnceOptions {
  * A stall rejects as UploadNetworkError('idle'); the caller's abort as AbortError.
  */
 export function sendOnce(transport: Transport, req: TransportRequest, opts: SendOnceOptions = {}): Promise<TransportResponse> {
-  const idleMs = opts.idleTimeoutMs ?? UPLOAD_LIMITS.idleTimeoutMs;
+  // A transport that cannot report progress gets no idle timer (see fetchTransport).
+  const idleMs = transport.reportsProgress === false ? 0 : opts.idleTimeoutMs ?? UPLOAD_LIMITS.idleTimeoutMs;
   const inner = new AbortController();
   let why: 'idle' | 'timeout' | null = null;
   let idle: ReturnType<typeof setTimeout> | undefined;

@@ -56,6 +56,13 @@ describe('UploadInlineCard', () => {
     expect(buttons()).toEqual(['Take it again']);
   });
 
+  it('offers Keep waiting but never Try again while the server checks', async () => {
+    await render(<UploadInlineCard snapshot={snap({ phase: 'checking' }, { slow: 2 })} name="x" color="#000" onRetry={() => {}} onKeepWaiting={() => {}} onCancel={() => {}} />);
+    expect(buttons()).toEqual(['Keep waiting', 'Cancel']);
+    expect(host.textContent).toContain('This is taking longer than usual');
+    expect(host.textContent).not.toContain('try again');
+  });
+
   it('says the offline line while paused', async () => {
     await render(<UploadInlineCard snapshot={snap({ phase: 'paused' })} name="x" color="#000" />);
     expect(host.textContent).toContain("You're offline.");

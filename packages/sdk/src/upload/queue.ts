@@ -134,6 +134,7 @@ export type ErrorClass =
   | { kind: 'retake'; reason: string; message?: string }
   | { kind: 'network' }
   | { kind: 'retry'; delayMs: number | null; reason: string }
+  | { kind: 'inProgress'; delayMs: number | null }
   | { kind: 'fatal'; reason: string; message?: string };
 
 /**
@@ -146,6 +147,10 @@ export function classifyUploadError(e: unknown): ErrorClass {
   if (e instanceof UploadNetworkError) return { kind: 'network' };
   const x = (e ?? {}) as { code?: string; status?: number; retryAfterMs?: number | null; serverCode?: string; message?: string };
   if (x.code === 'network_unavailable') return { kind: 'network' };
+  // The server is still working on the same Idempotency-Key: wait and ask again.
+  if (x.status === 409 && (x.serverCode === 'upload_in_progress' || x.code === 'upload_in_progress')) {
+    return { kind: 'inProgress', delayMs: typeof x.retryAfterMs === 'number' ? x.retryAfterMs : null };
+  }
   if (x.status === 429) return { kind: 'retry', delayMs: typeof x.retryAfterMs === 'number' ? x.retryAfterMs : null, reason: 'rate_limited' };
   if (typeof x.status === 'number' && x.status >= 500) return { kind: 'retry', delayMs: null, reason: x.serverCode || `http_${x.status}` };
   return { kind: 'fatal', reason: x.serverCode || (typeof x.status === 'number' ? `http_${x.status}` : 'error'), message: x.message };
@@ -238,14 +243,19 @@ class Item<P, R> implements UploadHandle<R> {
   retry(): void {
     const p = this.snap.state.phase;
     if (p === 'failed' || p === 'cancelled') {
+      // The same bytes, so the same Idempotency-Key: the server replays an
+      // answer it already has instead of storing the file twice.
       this.runCtl = new AbortController();
       this.budget = { left: this.q.limits.totalTimeoutMs, since: null };
+      this.started = false;
       this.set({ state: { phase: 'queued' }, slow: 0, error: undefined });
       this.q.enqueue(this);
       return;
     }
-    if (p === 'sending' || p === 'checking' || p === 'retrying') {
-      // Very slow: drop this attempt and start a fresh one now.
+    if (p === 'sending') {
+      // Very slow while the body is still going out: drop this attempt and
+      // send again now, same key. Never in checking: the server has the
+      // whole body and is working on it; only the budget ends that wait.
       this.abortWhy = 'restart';
       this.attemptCtl?.abort();
     }
@@ -343,6 +353,7 @@ class Item<P, R> implements UploadHandle<R> {
         }
       }
       let retries = 0;
+      let inProgress = 0;
       let attempt = 0;
       for (;;) {
         if (signal.aborted) throw abortError();
@@ -398,7 +409,8 @@ class Item<P, R> implements UploadHandle<R> {
           if (signal.aborted) throw abortError();
           const why = this.abortWhy;
           this.abortWhy = null;
-          if (why === 'restart') { retries = 0; attempt++; continue; }
+          // A restart keeps the retries spent: the budget bounds them all.
+          if (why === 'restart') { attempt++; continue; }
           if (why === 'offline') { attempt++; continue; }
           if (why === 'timeout' || this.budget.left <= 0) {
             this.fail('timeout', true, e, 'This is taking too long.');
@@ -413,15 +425,31 @@ class Item<P, R> implements UploadHandle<R> {
           }
           if (c.kind === 'fatal') { this.fail(c.reason, false, e, c.message); return; }
           if (c.kind === 'network' && !conn.isOnline()) { attempt++; continue; }
-          if (retries >= this.q.limits.backoffsMs.length) {
-            this.fail(c.kind === 'network' ? 'network' : c.reason, true, e);
-            return;
+          let delay: number;
+          if (c.kind === 'inProgress') {
+            // Not a failure and not a retry spent: the first send is still
+            // being worked on. Ask again, same key, within the budget.
+            const steps = this.q.limits.inProgressBackoffsMs;
+            delay = Math.max(c.delayMs ?? 0, steps[Math.min(inProgress, steps.length - 1)]!);
+            inProgress++;
+          } else {
+            if (retries >= this.q.limits.backoffsMs.length) {
+              this.fail(c.kind === 'network' ? 'network' : c.reason, true, e);
+              return;
+            }
+            delay = c.kind === 'retry' && c.delayMs !== null ? c.delayMs : this.q.limits.backoffsMs[retries]!;
+            retries++;
           }
-          const delay = c.kind === 'retry' && c.delayMs !== null ? c.delayMs : this.q.limits.backoffsMs[retries]!;
-          retries++;
           attempt++;
-          this.clearSlow();
-          this.set({ state: { phase: 'retrying', attempt: retries }, slow: 0 });
+          if (c.kind === 'inProgress') {
+            // The server has the bytes and is checking them: say so, with
+            // the slow hints (Keep waiting), never Try again.
+            this.set({ state: { phase: 'checking' } });
+            if (this.snap.slow === 0 && this.slowTimers.length === 0) this.moving();
+          } else {
+            this.clearSlow();
+            this.set({ state: { phase: 'retrying', attempt: retries }, slow: 0 });
+          }
           const spent = new AbortController();
           this.budgetSpent = () => spent.abort();
           const both = new AbortController();
