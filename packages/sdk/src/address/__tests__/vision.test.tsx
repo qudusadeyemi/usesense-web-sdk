@@ -124,10 +124,12 @@ describe('door photos with the vision check', () => {
     await click('Take photo');
     await flush();
     expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/could not be checked\. Take it again/);
-    // The refused photo left the list; the shutter is ready for the retake.
+    // The refused photo is marked on the tray with a one-tap retake (UPLOAD-v1).
+    expect(host.querySelector('[data-state="needsRetake"]')).not.toBeNull();
+    expect(button('Use these photos').disabled).toBe(true);
+    await click('Retake photo 1');
     expect(host.querySelectorAll('img').length).toBe(0);
     expect(button('Take photo').disabled).toBe(false);
-    expect(button('Use these photos').disabled).toBe(true);
     await click('Take photo');
     await flush();
     expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/taken indoors/);
@@ -135,20 +137,28 @@ describe('door photos with the vision check', () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
-  it('treats the check being down as try again later, never a failure', async () => {
-    let down = true;
-    const { onSubmit } = await mount(async () => { if (down) throw await refused(503, 'vision_unavailable'); return { documentId: 'd9', vision: null }; });
+  it('treats the check being down as a quiet retry, never a failure', async () => {
+    let calls = 0;
+    let firstRetry: () => void = () => {};
+    const retried = new Promise<void>((r) => { firstRetry = r; });
+    const { onSubmit } = await mount(async () => {
+      calls++;
+      if (calls === 1) throw await refused(503, 'vision_unavailable');
+      // Held until the test has looked at the retrying photo.
+      await retried;
+      return { documentId: 'd9', vision: null };
+    });
     await click('Take photo');
     await flush();
-    expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/cannot check photos right now/);
-    // No way out that submits a failure, and nothing counted as a failed upload.
+    // Retrying quietly: no failure, no way out that submits a failure.
+    expect(calls).toBe(2);
+    expect(host.querySelector('[data-state="sending"], [data-state="retrying"]')).not.toBeNull();
     expect(button('Continue without photos')).toBeUndefined();
     expect(host.textContent).not.toMatch(/did not upload/);
     expect(onSubmit).not.toHaveBeenCalled();
-    down = false;
-    await click('Take photo');
+    await act(async () => { firstRetry(); });
     await flush();
-    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.querySelector('[data-state="done"]')).not.toBeNull();
     await click('Use these photos');
     await flush();
     expect(onSubmit.mock.calls[0][0].photos[0].document_id).toBe('d9');

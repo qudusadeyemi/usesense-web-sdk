@@ -446,6 +446,11 @@ class Item<P, R> implements UploadHandle<R> {
         return;
       }
       // prepare() threw: the content cannot be sent as it is.
+      if (e instanceof UploadRetakeError) {
+        this.finish({ phase: 'needsRetake', reason: e.reason, message: e.message }, { error: e });
+        this.emitFailed(e.reason, false);
+        return;
+      }
       this.fail('prepare_failed', false, e, e instanceof Error ? e.message : undefined);
     } finally {
       this.attemptCtl = null;
@@ -519,5 +524,11 @@ let shared: UploadQueue | null = null;
 /** The page's one queue: every upload point shares the two slots. */
 export function sharedUploadQueue(): UploadQueue {
   if (!shared) shared = new UploadQueue();
+  return shared;
+}
+
+/** Replace the page's queue (tests use short backoffs). Items already added keep running. */
+export function configureSharedUploadQueue(opts: UploadQueueOptions): UploadQueue {
+  shared = new UploadQueue(opts);
   return shared;
 }

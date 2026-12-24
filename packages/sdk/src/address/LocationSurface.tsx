@@ -16,6 +16,9 @@ import { FieldRow, PrimaryButton, SecondaryButton, normaliseField, useCopy, useT
 import { AddressIllustration } from './illustrations/AddressIllustration';
 import type { DoorUploadResult } from './DoorSurface';
 import { visionBlurredText, visionRefusal, visionRefusalText, visionSeenText } from './vision';
+import { sharedUploadQueue, UploadRetakeError, type UploadAttempt, type UploadHandle, type UploadSnapshot } from '../upload/queue';
+import { stageText, uploadText } from '../upload/copy';
+import { UploadInlineCard, useUploadSnapshot } from '../upload/ui';
 
 /** What a location step holds when it is submitted: see LocationSurface. */
 export interface LocationDraft {
@@ -77,7 +80,7 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, d
   draft?: LocationDraft;
   onDraft?: (draft: LocationDraft) => void;
   /** Store the photo (base64 JPEG) and resolve to its document id. Without it no photo is offered. */
-  onUploadFrontage?: (base64: string, captureMethod: 'camera' | 'upload') => Promise<string | DoorUploadResult>;
+  onUploadFrontage?: (base64: string, captureMethod: 'camera' | 'upload', attempt?: UploadAttempt) => Promise<string | DoorUploadResult>;
   preparePhoto?: (file: Blob) => Promise<string>;
   env?: LocationEnv;
 }) {
@@ -154,6 +157,39 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, d
     frontageButtonRef.current?.focus();
   };
 
+  // The photo's upload item, drawn as a small inline card while it sends.
+  const [frontageHandle, setFrontageHandle] = useState<UploadHandle<DoorUploadResult> | null>(null);
+  const frontagePreviewRef = useRef<string | null>(null);
+  const [frontagePreview, setFrontagePreview] = useState<string | null>(null);
+  useEffect(() => () => {
+    if (frontagePreviewRef.current) { try { URL.revokeObjectURL(frontagePreviewRef.current); } catch { /* gone */ } }
+  }, []);
+
+  /** Follow one run of the item: done gives the id, anything else null. Again after Try again. */
+  const follow = (handle: UploadHandle<DoorUploadResult>, gen: number) => {
+    const upload: Promise<string | null> = handle.settled().then((snap) => {
+      if (snap.state.phase === 'done') {
+        const r = snap.value!;
+        noteRef.current = [visionSeenText(r.vision, copyRef.current?.door), visionBlurredText(r.vision, copyRef.current?.door)].filter(Boolean).join(' ') || null;
+        return r.documentId || null;
+      }
+      noteRef.current = snap.state.phase === 'needsRetake' ? snap.state.message ?? null : null;
+      return null;
+    });
+    frontageUploadRef.current = upload;
+    setFrontageStatus('uploading');
+    setFrontageNote(null);
+    void upload.then((id) => {
+      if (!mountedRef.current || frontageGenRef.current !== gen) return;
+      frontageUploadRef.current = null;
+      frontageIdRef.current = id;
+      setFrontageStatus(id ? 'done' : 'failed');
+      setFrontageNote(noteRef.current);
+    });
+  };
+  // What the vision check said about the photo: what it saw, or why it refused it.
+  const noteRef = useRef<string | null>(null);
+
   const pickFrontage = (file: File, captureSupported: boolean) => {
     if (!onUploadFrontage || frontageUploadRef.current) return;
     const gen = ++frontageGenRef.current;
@@ -161,32 +197,42 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, d
       captureSupported, fileLastModified: file.lastModified, pickerOpenedAt: pickerOpenedAtRef.current,
     });
     frontageIdRef.current = null;
-    setFrontageStatus('uploading');
-    setFrontageNote(null);
-    // What the vision check said about this photo: what it saw, or why it refused it.
-    let note: string | null = null;
-    const upload: Promise<string | null> = (async () => {
-      try {
-        const base64 = await (preparePhoto ?? prepareFrontagePhoto)(file);
-        const r = await onUploadFrontage(base64, captureMethod);
-        if (typeof r === 'string') return r || null;
-        note = [visionSeenText(r.vision, copyRef.current?.door), visionBlurredText(r.vision, copyRef.current?.door)].filter(Boolean).join(' ') || null;
-        return r.documentId || null;
-      } catch (e) {
-        // A refusal of the vision check is said in words; the photo can be taken again.
-        const refused = visionRefusal(e);
-        note = refused ? visionRefusalText(refused, copyRef.current?.door) : null;
-        return null;
-      }
-    })();
-    frontageUploadRef.current = upload;
-    void upload.then((id) => {
-      if (!mountedRef.current || frontageGenRef.current !== gen) return;
-      frontageUploadRef.current = null;
-      frontageIdRef.current = id;
-      setFrontageStatus(id ? 'done' : 'failed');
-      setFrontageNote(note);
+    noteRef.current = null;
+    // Uploaded at once, in the background, through the shared queue: real
+    // bytes, quiet retries, offline pause. A vision refusal is a retake.
+    const handle = sharedUploadQueue().add<string, DoorUploadResult>({
+      kind: 'frontage_photo',
+      prepare: () => (preparePhoto ?? prepareFrontagePhoto)(file),
+      send: async (base64, attempt) => {
+        try {
+          const r = await onUploadFrontage(base64, captureMethod, attempt);
+          return typeof r === 'string' ? { documentId: r } : r;
+        } catch (e) {
+          const refused = visionRefusal(e);
+          if (refused === 'blur_failed' || refused === 'interior') throw new UploadRetakeError(refused, visionRefusalText(refused, copyRef.current?.door));
+          throw e;
+        }
+      },
     });
+    if (frontagePreviewRef.current) { try { URL.revokeObjectURL(frontagePreviewRef.current); } catch { /* gone */ } }
+    let url: string | null = null;
+    try { url = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null; } catch { url = null; }
+    frontagePreviewRef.current = url;
+    setFrontagePreview(url);
+    setFrontageHandle(handle);
+    follow(handle, gen);
+  };
+
+  const retryFrontage = () => {
+    const h = frontageHandle;
+    if (!h || h.snapshot().state.phase !== 'failed') return;
+    const gen = ++frontageGenRef.current;
+    h.retry();
+    follow(h, gen);
+  };
+
+  const cancelFrontage = () => {
+    frontageHandle?.cancel();
   };
 
   const acquire = useCallback((fromUser: boolean) => {
@@ -277,6 +323,7 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, d
           frontageGenRef.current++;
           frontageUploadRef.current = null;
           frontageIdRef.current = null;
+          frontageHandle?.cancel();
           setFrontageStatus('failed');
         } else if (!outcome.id && !frontageAskedRef.current) {
           // It failed while they waited: say so once, on the row, and let the
@@ -318,6 +365,10 @@ export function LocationSurface({ action, color, busy, serverErrors, onSubmit, d
       frontage={offerFrontage ? {
         status: frontageStatus,
         note: frontageNote,
+        handle: frontageHandle,
+        previewUrl: frontagePreview,
+        onRetry: retryFrontage,
+        onCancel: cancelFrontage,
         asked: frontageAsked,
         buttonRef: frontageButtonRef,
         onOpen: () => { pickerOpenedAtRef.current = Date.now(); },
@@ -374,6 +425,11 @@ export function LocationView({ state, accuracyM, hasFix, color, busy, headingRef
     onOpen?: () => void;
     /** A file was chosen. `captureSupported`: the input implements `capture`. */
     onPick: (file: File, captureSupported: boolean) => void;
+    /** The photo's upload item, for the small inline card (UPLOAD-v1). */
+    handle?: UploadHandle<DoorUploadResult> | null;
+    previewUrl?: string | null;
+    onRetry?: () => void;
+    onCancel?: () => void;
   };
   children?: React.ReactNode;
 }) {
@@ -383,6 +439,7 @@ export function LocationView({ state, accuracyM, hasFix, color, busy, headingRef
   const subtitleId = useId();
   const frontageHintId = useId();
   const fileRef = useRef<HTMLInputElement>(null);
+  const frontageSnap = useUploadSnapshot(frontage?.handle);
   const status = statusFor(state, accuracyM, copy?.location);
   const toneColor = status.tone === 'ok' ? t.success : status.tone === 'warn' ? t.warning : t.muted;
   const skipLabel = txt(copy?.location?.skip, 'Continue without location');
@@ -460,7 +517,9 @@ export function LocationView({ state, accuracyM, hasFix, color, busy, headingRef
       {frontage && (() => {
         // Held while a photo uploads (one at a time) and while submitting.
         const held = busy || frontage.status === 'uploading';
-        const line = frontage.status === 'uploading' ? { text: txt(copy?.location?.frontageUploading, 'Adding your photo…'), tone: t.muted }
+        // While it sends, the line says the stage in the upload words
+        // (location.frontageUploading still overrides).
+        const line = frontage.status === 'uploading' ? { text: txt(copy?.location?.frontageUploading, frontageSnap ? stageText(copy?.upload, frontageSnap as UploadSnapshot) : uploadText(copy?.upload, 'preparing')), tone: frontageSnap?.state.phase === 'paused' ? t.warning : t.muted }
           : frontage.status === 'done' ? { text: [txt(copy?.location?.frontageDone, 'Photo added.'), frontage.note].filter(Boolean).join(' '), tone: t.success }
           : frontage.status === 'failed' ? { text: frontage.note || txt(copy?.location?.frontageFailed, 'That photo did not upload. You can try again, or continue without it.'), tone: t.warning }
           : null;
@@ -504,6 +563,20 @@ export function LocationView({ state, accuracyM, hasFix, color, busy, headingRef
             <div role="status" aria-live="polite" style={{ color: line?.tone ?? t.muted, fontFamily: t.fontBody, fontSize: 13, minHeight: line ? undefined : 0 }}>
               {line?.text ?? ''}
             </div>
+            {/* The small inline card: the photo, its bar, Cancel, Try again. */}
+            {frontageSnap && (frontage.status === 'uploading' || frontageSnap.state.phase === 'failed') && (
+              <UploadInlineCard
+                compact
+                announce={false}
+                snapshot={frontageSnap}
+                name={txt(copy?.location?.frontageLabel, 'Add a photo of the building')}
+                previewUrl={frontage.previewUrl}
+                color={color}
+                onCancel={frontage.onCancel}
+                onRetry={frontage.onRetry}
+                onKeepWaiting={() => frontage.handle?.keepWaiting()}
+              />
+            )}
           </div>
         );
       })()}

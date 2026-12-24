@@ -139,7 +139,7 @@ export async function decodeUpright(file: Blob): Promise<{ source: CanvasImageSo
       img.onerror = () => reject(new Error('The image could not be decoded'));
       img.src = url;
     });
-    return { source: img, width: img.naturalWidth, height: img.naturalHeight, release: () => URL.revokeObjectURL(url) };
+    return { source: img, width: img.naturalWidth || img.width, height: img.naturalHeight || img.height, release: () => URL.revokeObjectURL(url) };
   } catch (e) {
     URL.revokeObjectURL(url);
     throw e;

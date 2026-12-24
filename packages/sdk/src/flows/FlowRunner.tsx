@@ -28,7 +28,11 @@ import { collectDeviceBinding, deviceSignalsNeedsReload, waitForForeground } fro
 import { collectWebIntegritySignals } from '../capture/web-integrity';
 import { FlowError, type CameraFacing, type CaptureHints, type DocumentRetake, type FlowRunResult, type FlowRunView, type FormField, type IdTypeOption, type InfoAction, type InfoBulletIcon, type PendingAction, type RunFlowOptions } from './types';
 import { assessDocumentFrame, DEFAULT_DOCUMENT_THRESHOLDS, guidanceFor, isCaptureReady } from './capture-quality';
-import { documentUploadPlan, pdfFirstPageToJpegBase64 } from './pdf';
+import { documentUploadSpec, type DocumentSource } from './document-upload';
+import { isPdf } from './pdf';
+import { sharedUploadQueue, type UploadHandle } from '../upload/queue';
+import type { UploadDocumentResponse } from './client';
+import { UploadInlineCard, useUploadSnapshot } from '../upload/ui';
 import { injectBrandFonts, mergeAppearance, useFlowTheme, type FlowAppearance } from './theme';
 import { mergeCopy, txt, type FlowCopy } from './copy';
 import { codeFirstBranding } from './run-branding';
@@ -266,7 +270,7 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
 // control-flow changes from the original FlowRunner.
 function RunnerBody({
   view, busy, busyMessage, busySubtitle, captureSession, options, fieldErrors, extRuns,
-  clientRef, advance, startFace, fail, setView, setBusy, setBusyMessage, setBusySubtitle, setCaptureSession, onResult,
+  clientRef, advance, startFace, fail, setView, setCaptureSession, onResult,
 }: {
   view: FlowRunView | null;
   busy: boolean;
@@ -385,35 +389,12 @@ function RunnerBody({
         onSubmitForm={(values) => void advance(values)}
         onSubmitConsent={() => void advance()}
         documentCaptureSurface={options.mode === 'hosted' ? 'hosted_flow_document_camera' : 'sdk_flow_document_camera'}
-        onUploadDocument={async (data, mimeType, documentType, captureMethod, captureSource) => {
-          setBusyMessage(txt(copy?.loading?.submittingDocument, 'Submitting your document…'));
-          setBusySubtitle(undefined);
-          setBusy(true);
-          try {
-            const r = await clientRef.current.uploadDocument({
-              data, mimeType, side: 'single', documentType, captureMethod,
-              // Camera captures carry the camera's capture-source evidence (G03).
-              ...(captureMethod === 'camera' && captureSource ? { captureSource } : {}),
-            });
-            if (r.status === 'failed') {
-              // 'incomplete' is neither a provider outage nor an unreadable
-              // document: the bytes arrived cut short, so nothing upstream is
-              // wrong and the photo was never the problem. Sending the same
-              // file again is the remedy; a retake is not.
-              const message = r.reason === 'provider'
-                ? txt(copy?.errors?.providerUnavailable, 'Verification is temporarily unavailable.')
-                : r.reason === 'incomplete'
-                ? (r.message ?? txt(copy?.errors?.documentIncomplete,
-                    'That image did not upload completely. Check your connection and send it again.'))
-                : r.reason === 'too_large'
-                ? (r.message ?? txt(copy?.errors?.documentUnreadable, 'That image is too large. Please use a smaller file.'))
-                : txt(copy?.errors?.documentUnreadable, "We couldn't read that document. Please retake it.");
-              fail(new FlowError(r.reason === 'provider' ? 'provider_unavailable' : 'unknown', message));
-              return;
-            }
-            await advance({ document_id: r.document_id });
-          } catch (e) { fail(e); } finally { setBusy(false); }
-        }}
+        // The document surface owns its upload (an inline card, retries,
+        // retake): the step advances only once the document is stored, and
+        // a network or server error never ends the run.
+        uploadClient={clientRef.current}
+        onDocumentStored={(documentId) => void advance({ document_id: documentId })}
+        onRunStateChanged={() => void clientRef.current.get().then(setView).catch(fail)}
         onUnsupported={ctx.onUnsupported}
         onRetry={() => void clientRef.current.get().then(setView).catch(fail)}
       />}
@@ -431,7 +412,12 @@ interface SurfaceProps {
   onStartFace: (toolId?: string) => void;
   onSubmitForm: (values: Record<string, unknown>) => void;
   onSubmitConsent: () => void;
-  onUploadDocument: (base64: string, mimeType: string, documentType?: string, captureMethod?: 'camera' | 'upload', captureSource?: CaptureSourceEvidence | null) => void;
+  /** The run's client: the document surface sends through it. */
+  uploadClient: Pick<ReturnType<typeof createFlowsClient>, 'uploadDocument'>;
+  /** A document was stored: advance the step with its id. */
+  onDocumentStored: (documentId: string) => void;
+  /** The run moved on under an upload (409): read it again. */
+  onRunStateChanged: () => void;
   /** Surface name for the document camera's capture-source evidence. */
   documentCaptureSurface: string;
   onCancel: () => void;
@@ -462,7 +448,9 @@ function Surface(props: SurfaceProps) {
       color={props.primary}
       busy={props.busy}
       captureSurface={props.documentCaptureSurface}
-      onUpload={props.onUploadDocument}
+      client={props.uploadClient}
+      onStored={props.onDocumentStored}
+      onRunStateChanged={props.onRunStateChanged}
     />;
   }
   if (action.kind === 'info') {
@@ -747,10 +735,12 @@ export function usableRetake(r: DocumentRetake | undefined): DocumentRetake | un
   return r && typeof r.title === 'string' && r.title.trim() && typeof r.message === 'string' && r.message.trim() ? r : undefined;
 }
 
-function DocumentSurface({ documentCategory, documentTypes, camera, captureMethods, captureHints, retake, color, busy, captureSurface, onUpload }: {
+function DocumentSurface({ documentCategory, documentTypes, camera, captureMethods, captureHints, retake, color, busy, captureSurface, client, onStored, onRunStateChanged }: {
   documentCategory: string; documentTypes: string[]; camera?: CameraFacing; captureMethods?: ('camera' | 'upload')[]; captureHints?: CaptureHints; retake?: DocumentRetake;
   color: string; busy: boolean; captureSurface: string;
-  onUpload: (base64: string, mimeType: string, documentType?: string, captureMethod?: 'camera' | 'upload', captureSource?: CaptureSourceEvidence | null) => void;
+  client: Pick<ReturnType<typeof createFlowsClient>, 'uploadDocument'>;
+  onStored: (documentId: string) => void;
+  onRunStateChanged: () => void;
 }) {
   const t = useTheme();
   const copy = useCopy();
@@ -760,14 +750,23 @@ function DocumentSurface({ documentCategory, documentTypes, camera, captureMetho
   const fileRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  // The captured frame at full resolution, kept until it is prepared for upload.
+  const frameRef = useRef<HTMLCanvasElement | null>(null);
   // Client-reported capture-source evidence for the document camera (G03).
   const captureSourceRef = useRef<CaptureSourceEvidence | null>(null);
   // Asked again: the retake screen first (what happened, why, what to do), the camera after.
-  const [mode, setMode] = useState<'retake' | 'camera' | 'upload' | 'review'>(retake ? 'retake' : allowCamera ? 'camera' : 'upload');
+  const [mode, setMode] = useState<'retake' | 'camera' | 'upload' | 'review' | 'sending'>(retake ? 'retake' : allowCamera ? 'camera' : 'upload');
   const [preview, setPreview] = useState<string | null>(null);
   const [guidance, setGuidance] = useState<string | null>(null);
   const [torchAvailable, setTorchAvailable] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
+  // The upload in flight: what it is (for the card) and where it came from (Cancel returns there).
+  const [upload, setUpload] = useState<{ handle: UploadHandle<UploadDocumentResponse>; name: string; previewUrl: string | null; pdf: boolean; size?: number; from: 'review' | 'upload' } | null>(null);
+  const snap = useUploadSnapshot(upload?.handle);
+  const onStoredRef = useRef(onStored);
+  onStoredRef.current = onStored;
+  const onRunStateRef = useRef(onRunStateChanged);
+  onRunStateRef.current = onRunStateChanged;
 
   const label = documentTypes[0] ?? humanise(documentCategory);
   const facing: 'user' | 'environment' = camera === 'front' ? 'user' : 'environment';
@@ -782,6 +781,36 @@ function DocumentSurface({ documentCategory, documentTypes, camera, captureMetho
     streamRef.current = null;
   }, []);
 
+  // Leaving the step: stop any upload still going and drop the object URLs.
+  const uploadRef = useRef(upload);
+  uploadRef.current = upload;
+  useEffect(() => () => {
+    const u = uploadRef.current;
+    if (u) {
+      if (u.handle.snapshot().state.phase !== 'done') u.handle.cancel();
+      if (u.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(u.previewUrl);
+    }
+  }, []);
+
+  // Done: the step advances. The run moved on under it: read it again.
+  useEffect(() => {
+    if (!snap || !upload) return;
+    if (snap.state.phase === 'done' && snap.value?.document_id) onStoredRef.current(snap.value.document_id);
+    if (snap.state.phase === 'failed' && snap.state.reason === 'run_state') onRunStateRef.current();
+  }, [snap?.state.phase]);
+
+  const startUpload = useCallback((source: DocumentSource, card: { name: string; previewUrl: string | null; pdf: boolean; size?: number; from: 'review' | 'upload' }) => {
+    const handle = sharedUploadQueue().add(documentUploadSpec({
+      client, source, documentCategory, copy,
+      captureSource: source.from === 'camera' ? captureSourceRef.current : undefined,
+    }));
+    setUpload((prev) => {
+      if (prev?.previewUrl?.startsWith('blob:') && prev.previewUrl !== card.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+      return { handle, ...card };
+    });
+    setMode('sending');
+  }, [client, documentCategory, copy]);
+
   const doCapture = useCallback(() => {
     const v = videoRef.current;
     if (!v || !v.videoWidth) return;
@@ -790,35 +819,24 @@ function DocumentSurface({ documentCategory, documentTypes, camera, captureMetho
     const ctx = c.getContext('2d');
     if (!ctx) return;
     ctx.drawImage(v, 0, 0);
-    setPreview(c.toDataURL('image/jpeg', 0.92));
+    frameRef.current = c;
+    // The review shows a light copy; the upload is prepared from the frame.
+    setPreview(c.toDataURL('image/jpeg', 0.7));
     stopStream();
     setMode('review');
   }, [stopStream]);
 
   const onFile = useCallback((file: File) => {
-    // A PDF can't be displayed on the dashboard or used for face matching, so
-    // render its first page to a JPEG and upload that. Images upload as-is.
-    // A proof of address keeps its PDF: the original bytes, so the server
-    // can read the file's own history (keepsPdfOriginal in pdf.ts).
-    const plan = documentUploadPlan(file, documentCategory);
-    if (plan === 'original_pdf') {
-      const reader = new FileReader();
-      reader.onload = () => onUpload(String(reader.result).split(',')[1] ?? '', 'application/pdf', documentCategory, 'upload');
-      reader.readAsDataURL(file);
-      return;
-    }
-    if (plan === 'pdf_to_jpeg') {
-      setGuidance('Preparing your document…');
-      void file.arrayBuffer()
-        .then(pdfFirstPageToJpegBase64)
-        .then((b64) => { setGuidance(null); onUpload(b64, 'image/jpeg', documentCategory, 'upload'); })
-        .catch(() => setGuidance('We could not read that PDF. Please upload a clear photo of your document instead.'));
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => onUpload(String(reader.result).split(',')[1] ?? '', file.type || 'image/jpeg', documentCategory, 'upload');
-    reader.readAsDataURL(file);
-  }, [onUpload, documentCategory]);
+    // Uploads start the moment a file is picked. A PDF of an identity
+    // document goes as its first page (a JPEG), a proof of address as the
+    // original PDF (pdf.ts); an image through the shared image prep.
+    const pdf = isPdf(file);
+    startUpload({ from: 'file', file, name: file.name }, {
+      name: file.name || txt(copy?.upload?.itemDocument, 'document'),
+      previewUrl: pdf || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function' ? null : URL.createObjectURL(file),
+      pdf, size: file.size, from: 'upload',
+    });
+  }, [startUpload, copy]);
 
   useEffect(() => {
     if (mode !== 'camera') return;
@@ -883,6 +901,47 @@ function DocumentSurface({ documentCategory, documentTypes, camera, captureMetho
       onChange={(e) => { const f = e.target.files?.[0]; if (f) onFile(f); e.target.value = ''; }} />
   );
 
+  // Take or choose it again: the camera when allowed, else the file picker.
+  const retakeNow = () => {
+    upload?.handle.cancel();
+    setPreview(null);
+    frameRef.current = null;
+    if (allowCamera) setMode('camera');
+    else { setMode('upload'); fileRef.current?.click(); }
+  };
+
+  if (mode === 'sending' && upload) {
+    const phase = snap?.state.phase;
+    const refused = phase === 'needsRetake';
+    // In-flow retake: what was wrong, in the server's words, and one tap to try again.
+    const title = refused
+      ? txt(copy?.document?.confirmTitle, "We couldn't use that document")
+      : phase === 'done' ? txt(copy?.upload?.documentAdded, 'Document received')
+      : txt(copy?.loading?.submittingDocument, 'Sending your document');
+    return (
+      <Centered title={title}>
+        {hiddenInput}
+        <UploadInlineCard
+          snapshot={snap}
+          name={upload.name}
+          previewUrl={upload.previewUrl}
+          pdf={upload.pdf}
+          sizeBytes={upload.size}
+          color={color}
+          longCheck={documentCategory === 'proof_of_address' && upload.pdf}
+          onCancel={() => { upload.handle.cancel(); setMode(upload.from === 'review' && preview ? 'review' : allowCamera && upload.from === 'review' ? 'camera' : 'upload'); }}
+          onRetry={() => upload.handle.retry()}
+          onKeepWaiting={() => upload.handle.keepWaiting()}
+          onRetake={retakeNow}
+          retakeLabel={allowCamera ? txt(copy?.buttons?.retake, 'Take the photo again') : txt(copy?.buttons?.upload, 'Choose a file')}
+        />
+        {(refused || phase === 'failed') && allowCamera && allowUpload && (
+          <SecondaryButton onClick={() => { upload.handle.cancel(); setMode('upload'); fileRef.current?.click(); }}>{txt(copy?.buttons?.uploadInstead, 'Upload a file instead')}</SecondaryButton>
+        )}
+      </Centered>
+    );
+  }
+
   if (mode === 'retake' && retake) {
     return (
       <Centered illustration={<FlowArt name="try_again" color={color} />} title={retake.title} subtitle={retake.message}>
@@ -901,10 +960,14 @@ function DocumentSurface({ documentCategory, documentTypes, camera, captureMetho
     return (
       <Centered title={txt(copy?.document?.confirmTitle, 'Does this look clear?')} subtitle={txt(copy?.document?.confirmBody, 'All four corners visible, no glare, text readable.')}>
         <img src={preview} alt="Captured document" style={{ maxWidth: '100%', maxHeight: '50vh', borderRadius: 12, marginBottom: 16, border: `1px solid ${t.border}` }} />
-        <PrimaryButton color={color} disabled={busy} onClick={() => { const b = preview.split(',')[1] ?? ''; onUpload(b, 'image/jpeg', documentCategory, 'camera', captureSourceRef.current); }}>
-          {busy ? 'Uploading…' : txt(copy?.buttons?.useThisPhoto, 'Use this photo')}
+        <PrimaryButton color={color} disabled={busy} onClick={() => {
+          const frame = frameRef.current;
+          if (!frame) return;
+          startUpload({ from: 'camera', frame }, { name: label, previewUrl: preview, pdf: false, from: 'review' });
+        }}>
+          {txt(copy?.buttons?.useThisPhoto, 'Use this photo')}
         </PrimaryButton>
-        <SecondaryButton disabled={busy} onClick={() => { setPreview(null); setMode(allowCamera ? 'camera' : 'upload'); }}>{txt(copy?.buttons?.retake, 'Retake')}</SecondaryButton>
+        <SecondaryButton disabled={busy} onClick={() => { setPreview(null); frameRef.current = null; setMode(allowCamera ? 'camera' : 'upload'); }}>{txt(copy?.buttons?.retake, 'Retake')}</SecondaryButton>
       </Centered>
     );
   }
@@ -913,7 +976,7 @@ function DocumentSurface({ documentCategory, documentTypes, camera, captureMetho
     return (
       <Centered illustration={<FlowArt name="upload" color={color} />} title={txt(copy?.document?.uploadTitle, `Upload your ${label.toLowerCase()}`)} subtitle={txt(copy?.document?.uploadBody, 'A clear photo of the document, with all four corners visible.')}>
         {hiddenInput}
-        <PrimaryButton color={color} disabled={busy} onClick={() => fileRef.current?.click()}>{busy ? 'Uploading…' : txt(copy?.buttons?.upload, 'Choose a file')}</PrimaryButton>
+        <PrimaryButton color={color} disabled={busy} onClick={() => fileRef.current?.click()}>{txt(copy?.buttons?.upload, 'Choose a file')}</PrimaryButton>
       </Centered>
     );
   }

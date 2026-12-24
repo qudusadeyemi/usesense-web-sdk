@@ -147,6 +147,8 @@ import { recordAudio } from '../capture/audio-capture';
 import { computeMeshDigest, computeBindingProof } from '../utils/crypto';
 import { getCameraErrorMessage } from '../utils/errors';
 import { uploadSignals } from '../api-client';
+import { trackUpload } from '../upload/events';
+import { uploadText } from '../upload/copy';
 import { completeSession } from '../api-client';
 import { SuspicionEngine } from '../capture/suspicion-engine';
 import { collectCaptureSourceEvidence, type CaptureSourceEvidence } from '../capture/capture-source';
@@ -1700,17 +1702,27 @@ export const VerificationCaptureEngine: React.FC<VerificationCaptureEngineProps>
 
       const frameBytes = framesRef.current.map(f => f.bytes);
 
-      const uploadResponse = await uploadSignals({
-        apiBaseUrl,
-        environment,
-        sessionId: sessionData.session_id,
-        sessionToken: sessionData.session_token,
-        nonce: sessionData.nonce,
-        frames: frameBytes,
-        metadata,
-        audioBlob: audioRef.current,
-        onProgress: setUploadProgress,
-      });
+      // UPLOAD-v1: the sheet's bar follows the real bytes, and the face scan
+      // emits the UPLOAD_* events like every other upload.
+      const track = trackUpload('face_scan');
+      let uploadResponse: Awaited<ReturnType<typeof uploadSignals>>;
+      try {
+        uploadResponse = await uploadSignals({
+          apiBaseUrl,
+          environment,
+          sessionId: sessionData.session_id,
+          sessionToken: sessionData.session_token,
+          nonce: sessionData.nonce,
+          frames: frameBytes,
+          metadata,
+          audioBlob: audioRef.current,
+          onProgress: (p) => { setUploadProgress(p); uploadBarRef.current.sent(p.loaded, p.total); track.progress(p.loaded, p.total); },
+        });
+      } catch (e) {
+        track.failed(e instanceof Error ? e.message : 'upload_failed', true);
+        throw e;
+      }
+      track.completed();
 
       console.log('[UseSense] Upload successful');
       uploadedRef.current = true;
@@ -1814,17 +1826,24 @@ export const VerificationCaptureEngine: React.FC<VerificationCaptureEngineProps>
         verification_package_frames: verificationPackage?.frames?.length ?? 0,
         suspicion_frames_analyzed: suspicion2.snapshot.framesAnalyzed,
       }));
-      await uploadSignals({
-        apiBaseUrl,
-        environment,
-        sessionId: sessionData.session_id,
-        sessionToken: sessionData.session_token,
-        nonce: sessionData.nonce,
-        frames: framesRef.current.map(f => f.bytes),
-        metadata,
-        onProgress: setUploadProgress,
-        round: 2,
-      });
+      const track = trackUpload('face_scan');
+      try {
+        await uploadSignals({
+          apiBaseUrl,
+          environment,
+          sessionId: sessionData.session_id,
+          sessionToken: sessionData.session_token,
+          nonce: sessionData.nonce,
+          frames: framesRef.current.map(f => f.bytes),
+          metadata,
+          onProgress: (p) => { setUploadProgress(p); uploadBarRef.current.sent(p.loaded, p.total); track.progress(p.loaded, p.total); },
+          round: 2,
+        });
+      } catch (e) {
+        track.failed(e instanceof Error ? e.message : 'upload_failed', true);
+        throw e;
+      }
+      track.completed();
       console.log('[UseSense] Step-up round uploaded');
       uploadBarRef.current.advance('checking', performance.now());
       runComplete(gen);
@@ -3488,6 +3507,10 @@ export const VerificationCaptureEngine: React.FC<VerificationCaptureEngineProps>
                 >
                   <i style={{ width: `${(sheetValue * 100).toFixed(2)}%` }} />
                 </div>
+                {/* Screen readers hear each quarter of the way (UPLOAD-v1). */}
+                <div role="status" aria-live="polite" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' }}>
+                  {sheetValue >= 0.25 && sheetValue < 1 ? `${strings.t('upload', 'title')} ${Math.floor(sheetValue * 4) * 25}%` : ''}
+                </div>
                 <div className="usesense-upload-sheet-sub">{strings.t('upload', 'caption')}</div>
               </div>
             </>
@@ -3539,13 +3562,13 @@ export const VerificationCaptureEngine: React.FC<VerificationCaptureEngineProps>
           <div className="usesense-result">
             <div className="usesense-spinner" />
             <div className="usesense-result-title" style={{ marginTop: '24px' }}>
-              {phase === 'uploading' ? 'Almost done' : 'Verifying...'}
+              {phase === 'uploading' ? uploadText(copy?.upload, 'sending', { item: uploadText(copy?.upload, 'itemScan') }) : 'Verifying\u2026'}
             </div>
             <div className="usesense-result-subtitle">
               {phase === 'uploading'
                 ? (uploadProgress && uploadProgress.total > 0
-                    ? `Uploading \u2014 ${uploadProgress.percent}% of ${formatBytes(uploadProgress.total)}`
-                    : 'Finishing up \u2014 this will only take a moment.')
+                    ? `${uploadProgress.percent}%, ${uploadText(copy?.upload, 'sendingSize', { sent: formatBytes(uploadProgress.loaded), total: formatBytes(uploadProgress.total) })}`
+                    : uploadText(copy?.upload, 'checkingHint'))
                 : 'Analyzing your identity\u2026'}
             </div>
             {phase === 'uploading' && uploadProgress && uploadProgress.total > 0 && (

@@ -8,13 +8,13 @@
  * uploaded costs the person nothing but the photo.
  */
 
-import { prepareDocumentImage } from '../prepare-document-image';
+import { blobToBase64, IMAGE_MAX_EDGE, prepareImage } from '../upload/image-prep';
 
 /** `documentType` the photo is uploaded under. */
 export const FRONTAGE_DOCUMENT_TYPE = 'frontage';
 
 /** Longest edge of the uploaded photo, in pixels. A phone photo is far larger. */
-export const FRONTAGE_MAX_LONG_EDGE = 1600;
+export const FRONTAGE_MAX_LONG_EDGE = IMAGE_MAX_EDGE.frontage_photo;
 
 /** How long Continue waits for an upload that is still in flight. */
 export const FRONTAGE_SUBMIT_WAIT_MS = 10_000;
@@ -64,51 +64,8 @@ export function frontageCaptureMethod(input: {
  * know); the caller reports that as a failed photo, never a failed step.
  */
 export async function prepareFrontagePhoto(file: Blob): Promise<string> {
-  const decoded = await decodeUpright(file);
-  try {
-    const image = await prepareDocumentImage({ source: decoded.source, maxLongEdge: FRONTAGE_MAX_LONG_EDGE });
-    return await blobToBase64(image.blob);
-  } finally {
-    decoded.release();
-  }
-}
-
-async function decodeUpright(file: Blob): Promise<{ source: ImageBitmap | HTMLImageElement; release: () => void }> {
-  if (typeof createImageBitmap === 'function') {
-    let bitmap: ImageBitmap;
-    try {
-      bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
-    } catch {
-      // Older engines throw on the options bag: take the browser's default.
-      bitmap = await createImageBitmap(file);
-    }
-    return { source: bitmap, release: () => bitmap.close?.() };
-  }
-  const url = URL.createObjectURL(file);
-  try {
-    const img = new Image();
-    await new Promise<void>((resolve, reject) => {
-      img.onload = () => resolve();
-      img.onerror = () => reject(new Error('The photo could not be decoded'));
-      img.src = url;
-    });
-    // Held until the pixels are drawn, then revoked by the caller's finally.
-    return { source: img, release: () => URL.revokeObjectURL(url) };
-  } catch (e) {
-    URL.revokeObjectURL(url);
-    throw e;
-  }
-}
-
-function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const b64 = String(reader.result).split(',')[1] ?? '';
-      if (b64) resolve(b64);
-      else reject(new Error('The photo could not be read'));
-    };
-    reader.onerror = () => reject(reader.error ?? new Error('The photo could not be read'));
-    reader.readAsDataURL(blob);
-  });
+  // The one image prep every upload uses (upload/image-prep.ts): upright,
+  // no metadata, 1600 px, JPEG 0.8.
+  const image = await prepareImage(file, 'frontage_photo');
+  return blobToBase64(image.blob);
 }

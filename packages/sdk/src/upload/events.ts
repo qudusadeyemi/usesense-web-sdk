@@ -63,3 +63,30 @@ export function emitUploadEvent(event: UploadEvent, extra?: UploadEventListener 
 export function percentOf(sent: number, total: number): number {
   return total > 0 ? Math.max(0, Math.min(100, Math.round((sent / total) * 100))) : 0;
 }
+
+/**
+ * Events for an upload that does not go through the queue (the face scan's
+ * /signals upload keeps its own retry loop): STARTED at once, PROGRESS as
+ * bytes move, then COMPLETED or FAILED.
+ */
+export function trackUpload(kind: UploadKind, extra?: UploadEventListener | null): {
+  id: string;
+  progress: (sent: number, total: number) => void;
+  completed: () => void;
+  failed: (reason: string, retryable: boolean) => void;
+} {
+  const id = `upl_${kind}_${Math.random().toString(36).slice(2, 10)}`;
+  let sent = 0; let total = 0; let last = -1;
+  const data = (percent: number): UploadProgressData => ({ item_id: id, kind, bytes_sent: sent, bytes_total: total, percent });
+  emitUploadEvent({ type: 'UPLOAD_STARTED', data: data(0) }, extra);
+  return {
+    id,
+    progress: (s, t) => {
+      sent = s; total = t;
+      const pct = percentOf(s, t);
+      if (pct !== last) { last = pct; emitUploadEvent({ type: 'UPLOAD_PROGRESS', data: data(pct) }, extra); }
+    },
+    completed: () => { if (total > 0) sent = total; emitUploadEvent({ type: 'UPLOAD_COMPLETED', data: data(100) }, extra); },
+    failed: (reason, retryable) => emitUploadEvent({ type: 'UPLOAD_FAILED', data: { item_id: id, kind, reason, retryable } }, extra),
+  };
+}
