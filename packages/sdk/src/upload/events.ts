@@ -11,6 +11,8 @@
  * `onUploadEvent` to runFlow / AddressCheck.open for one run.
  */
 
+import { useEffect, useRef } from 'react';
+
 /** What is being uploaded. */
 export type UploadKind = 'face_scan' | 'document' | 'proof_of_address' | 'frontage_photo' | 'door_photo' | 'door_keyframe' | 'video';
 
@@ -89,4 +91,15 @@ export function trackUpload(kind: UploadKind, extra?: UploadEventListener | null
     completed: () => { if (total > 0) sent = total; emitUploadEvent({ type: 'UPLOAD_COMPLETED', data: data(100) }, extra); },
     failed: (reason, retryable) => emitUploadEvent({ type: 'UPLOAD_FAILED', data: { item_id: id, kind, reason, retryable } }, extra),
   };
+}
+
+/** Forward the page's upload events to `listener` while the component is mounted. */
+export function useUploadEvents(listener: UploadEventListener | undefined): void {
+  const ref = useRef(listener);
+  ref.current = listener;
+  const on = listener !== undefined;
+  useEffect(() => {
+    if (!on) return;
+    return subscribeUploadEvents((e) => ref.current?.(e));
+  }, [on]);
 }

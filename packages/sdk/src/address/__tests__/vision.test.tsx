@@ -46,10 +46,10 @@ describe('vision helpers', () => {
   });
 
   it('words each refusal and takes overrides', () => {
-    expect(visionRefusalText('blur_failed')).toMatch(/Take it again/);
-    expect(visionRefusalText('interior')).toMatch(/indoors/);
-    expect(visionRefusalText('unavailable')).toMatch(/Try again in a few minutes/);
-    expect(visionRefusalText('unavailable')).toMatch(/Nothing was saved/);
+    // One wording on every platform: the iOS words (DoorPhotoCapture.visionRefusal).
+    expect(visionRefusalText('blur_failed')).toBe("We couldn't check that photo. Please take it again.");
+    expect(visionRefusalText('interior')).toMatch(/taken inside/);
+    expect(visionRefusalText('unavailable')).toBe("We can't check photos right now. Please try again in a few minutes.");
     expect(visionRefusalText('interior', { retakeInterior: 'Outside, please' })).toBe('Outside, please');
     expect(shopFrontRetakeText()).toMatch(/shop front/);
   });
@@ -123,7 +123,7 @@ describe('door photos with the vision check', () => {
     const { onSubmit } = await mount(async () => { throw await answers.shift(); });
     await click('Take photo');
     await flush();
-    expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/could not be checked\. Take it again/);
+    expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/couldn't check that photo\. Please take it again/);
     // The refused photo is marked on the tray with a one-tap retake (UPLOAD-v1).
     expect(host.querySelector('[data-state="needsRetake"]')).not.toBeNull();
     expect(button('Use these photos').disabled).toBe(true);
@@ -132,7 +132,7 @@ describe('door photos with the vision check', () => {
     expect(button('Take photo').disabled).toBe(false);
     await click('Take photo');
     await flush();
-    expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/taken indoors/);
+    expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/taken inside/);
     expect(button('Continue without photos')).toBeUndefined();
     expect(onSubmit).not.toHaveBeenCalled();
   });
@@ -179,7 +179,7 @@ describe('door photos with the vision check', () => {
       await flush();
     };
     await pick();
-    expect(host.textContent).toMatch(/taken indoors/);
+    expect(host.textContent).toMatch(/taken inside/);
     answer = async () => ({ documentId: 'f1', vision: { class: 'dwelling_front', confidence: 0.8, blurred: true, faces: 0, plates: 0 } });
     await pick();
     expect(host.textContent).toMatch(/Photo added\. This looks like the front of a home\. Any faces and number plates/);

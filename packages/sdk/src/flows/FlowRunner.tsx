@@ -33,6 +33,7 @@ import { isPdf } from './pdf';
 import { sharedUploadQueue, type UploadHandle } from '../upload/queue';
 import type { UploadDocumentResponse } from './client';
 import { UploadInlineCard, useUploadSnapshot } from '../upload/ui';
+import { useUploadEvents } from '../upload/events';
 import { injectBrandFonts, mergeAppearance, useFlowTheme, type FlowAppearance } from './theme';
 import { mergeCopy, txt, type FlowCopy } from './copy';
 import { codeFirstBranding } from './run-branding';
@@ -91,6 +92,8 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
     mergeAppearance(view?.branding?.appearance ?? undefined, legacyColor),
   );
   const theme = useFlowTheme(appearance);
+  // UPLOAD-v1 events of this run's uploads, to the integrator.
+  useUploadEvents(options.onUploadEvent);
   // Inject from the MERGED appearance (not just SDK-init) so an operator's
   // dashboard fontCss — which arrives with the run — is loaded too.
   useEffect(() => { injectBrandFonts(appearance); }, [appearance?.typography?.fontCss]);

@@ -63,12 +63,16 @@ export function visionRefusal(e: unknown): VisionRefusal | null {
   return null;
 }
 
-/** The words for a refusal (message keys door.retake.blur_failed, door.retake.interior, door.vision_unavailable). */
+/**
+ * The words for a refusal (message keys door.retake.blur_failed,
+ * door.retake.interior, door.vision_unavailable). One set on every
+ * platform: the iOS wording (DoorPhotoCapture.visionRefusal) is the source.
+ */
 export function visionRefusalText(r: VisionRefusal, d?: FlowCopy['door']): string {
   switch (r) {
-    case 'blur_failed': return txt(d?.retakeBlurFailed, 'That photo could not be checked. Take it again, holding the phone still.');
-    case 'interior': return txt(d?.retakeInterior, 'That photo looks like it was taken indoors. Take it from outside, facing the front of the building.');
-    default: return txt(d?.visionUnavailable, 'We cannot check photos right now. Nothing was saved. Try again in a few minutes.');
+    case 'blur_failed': return txt(d?.retakeBlurFailed, "We couldn't check that photo. Please take it again.");
+    case 'interior': return txt(d?.retakeInterior, 'That photo looks like it was taken inside. Take it from outside, showing the front of the building.');
+    default: return txt(d?.visionUnavailable, "We can't check photos right now. Please try again in a few minutes.");
   }
 }
 
