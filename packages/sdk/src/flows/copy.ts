@@ -183,6 +183,8 @@ export interface FlowCopy {
     uploadTitle?: string; uploadBody?: string;
     scanTitle?: string; scanBody?: string;
     confirmTitle?: string; confirmBody?: string;
+    /** The in-flow retake title after the server refused a document. Default "We couldn't use that document". */
+    retakeTitle?: string;
   };
 
   /** Form + ID-number surfaces. */

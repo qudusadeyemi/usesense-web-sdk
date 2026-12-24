@@ -918,7 +918,7 @@ function DocumentSurface({ documentCategory, documentTypes, camera, captureMetho
     const refused = phase === 'needsRetake';
     // In-flow retake: what was wrong, in the server's words, and one tap to try again.
     const title = refused
-      ? txt(copy?.document?.confirmTitle, "We couldn't use that document")
+      ? txt(copy?.document?.retakeTitle, "We couldn't use that document")
       : phase === 'done' ? txt(copy?.upload?.documentAdded, 'Document received')
       : txt(copy?.loading?.submittingDocument, 'Sending your document');
     return (

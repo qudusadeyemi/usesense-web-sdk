@@ -241,10 +241,11 @@ export async function submitDocumentImage(
     if (isAbortError(e) || e instanceof UploadNetworkError) throw e;
     throw new UploadNetworkError(e instanceof Error ? e.message : 'Network unavailable');
   }
-  let body: any = {};
+  let body: unknown = {};
   try { body = JSON.parse(r.text); } catch { /* not JSON */ }
   if (r.status < 200 || r.status >= 300) {
-    const msg = body?.error?.message || body?.message || `submit document image failed (${r.status})`;
+    const b = (body ?? {}) as { error?: { message?: string }; message?: string };
+    const msg = b.error?.message || b.message || `submit document image failed (${r.status})`;
     // status and retryAfterMs let the upload queue retry a 5xx or 429.
     throw Object.assign(new Error(msg), { status: r.status, retryAfterMs: r.status === 429 ? retryAfterMs(r.header('retry-after')) : null });
   }

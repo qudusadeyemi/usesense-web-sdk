@@ -88,7 +88,6 @@ export function bodySize(body: TransportRequest['body']): number {
   if (body == null) return 0;
   if (typeof body === 'string') {
     // Base64 and JSON are ASCII; count anything else properly.
-    // eslint-disable-next-line no-control-regex
     return /^[\x00-\x7F]*$/.test(body) ? body.length : new TextEncoder().encode(body).length;
   }
   if (typeof Blob !== 'undefined' && body instanceof Blob) return body.size;
