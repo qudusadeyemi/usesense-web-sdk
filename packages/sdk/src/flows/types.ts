@@ -1,3 +1,4 @@
+import type { UploadEvent } from '../upload/events';
 /**
  * Public types for the Flows runner.
  *
@@ -124,6 +125,14 @@ export type CaptureRung =
   | 'neighbour_match'
   | 'agent_visit';
 
+/** A document capture asked again: the retake screen's words (server proof of address, rule 13). */
+export interface DocumentRetake {
+  reason: 'unreadable' | 'wrong_document' | string;
+  title: string;
+  message: string;
+  retriesLeft: number;
+}
+
 export type PendingAction =
   | { kind: 'capture'; capture: 'face'; toolId?: string; camera?: CameraFacing }
   | {
@@ -131,6 +140,8 @@ export type PendingAction =
       capture: 'document';
       documentCategory: string;
       documentTypes?: string[];
+      /** The one document already chosen (server proof of address): the capture screen's title. */
+      documentType?: string;
       issuingCountries?: string[];
       /** Camera the document should be captured with. Defaults to 'rear'. */
       camera?: CameraFacing;
@@ -142,6 +153,12 @@ export type PendingAction =
       captureMethods?: ('camera' | 'upload')[];
       /** Quality hints for a world-class capture. */
       captureHints?: CaptureHints;
+      /**
+       * Asked again (server proof of address, rule 13): what happened, why and
+       * what to do, shown before the camera. `retriesLeft` counts the tries
+       * after this one.
+       */
+      retake?: DocumentRetake;
     }
   | { kind: 'capture'; capture: 'form'; fields: (string | FormField)[] }
   /**
@@ -457,4 +474,12 @@ export interface RunFlowOptions {
   displayName?: string;
   /** Fired when the subject (or the SDK) cancels mid-run. */
   onCancel?: () => void;
+  /**
+   * Every upload of the run (documents, photos, the face scan), with the
+   * names the native SDKs and the wrappers use: UPLOAD_STARTED,
+   * UPLOAD_PROGRESS, UPLOAD_COMPLETED (`{ item_id, kind, bytes_sent,
+   * bytes_total, percent }`) and UPLOAD_FAILED (`{ item_id, kind, reason,
+   * retryable }`).
+   */
+  onUploadEvent?: (event: UploadEvent) => void;
 }

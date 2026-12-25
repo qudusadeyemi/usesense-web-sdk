@@ -11,9 +11,14 @@
      fits) and hears back when the capture is done, fails or is cancelled. */
 import { useEffect, useState } from 'react';
 import { FlowRunner, VerificationCaptureEngine, type CaptureResult } from '@usesense/web-sdk';
+import { registerAddress } from '@usesense/web-sdk/address';
 import { deepOf } from '../bank/Screens';
 import { WATCHTOWER_API } from '../lib/auth';
 import { unpackHandoff, type Handoff } from '../lib/live';
+
+// Address steps (location, address, check-in, door, visit) live in their own
+// entry; registered before any FlowRunner mounts so Flows with them still run.
+registerAddress();
 
 export const EMBED = typeof location !== 'undefined' && new URLSearchParams(location.search).get('embed') === '1';
 

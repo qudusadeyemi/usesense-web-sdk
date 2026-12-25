@@ -9,23 +9,18 @@
  * Server contract: docs/sdk/device-trust-protocol.md in usesense-watchtower.
  */
 
-import { LOCATION_CAPABILITY } from './location';
-import { ADDRESS_CAPABILITY } from './address';
-
 export const DEVICE_SIGNALS_CAPABILITY = 'device_signals_v1';
 
 /**
- * Capabilities the flow runner declares to the SDK Runner endpoints, in
+ * Capabilities the core flow runner declares to the SDK Runner endpoints, in
  * `client.capabilities` on every POST and comma-separated in `?caps=` on
- * load. The server sends a capture kind only to a client that declared it,
- * so each new kind adds its string here.
+ * load. The server sends a capture kind only to a client that declared it.
  *
- * These are the kinds every browser can complete. The address kind is typed
- * entry only and needs nothing from the device. The camera kinds (check-in,
- * door photo) are added per page by `runnerCapabilities`, only where the
- * camera can open.
+ * A registered runner extension adds its own (extension.ts): the address
+ * entry (`@usesense/web-sdk/address`) adds the Human at Address kinds. The
+ * full list a run sends is `runnerCapabilities()` in extension.ts.
  */
-export const FLOW_RUNNER_CAPABILITIES: string[] = [DEVICE_SIGNALS_CAPABILITY, LOCATION_CAPABILITY, ADDRESS_CAPABILITY];
+export const FLOW_RUNNER_CAPABILITIES: string[] = [DEVICE_SIGNALS_CAPABILITY];
 
 /**
  * Server codes after which the run should be re-read instead of failing: the

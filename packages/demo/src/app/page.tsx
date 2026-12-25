@@ -4,6 +4,12 @@ import { useState, useCallback, useEffect, useRef, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { VerificationCaptureEngine, detectEnvironmentFromKey, flows, FlowError } from '@usesense/web-sdk';
 import type { CaptureResult, CapturePhase, CaptureSessionData } from '@usesense/web-sdk';
+import { AddressCheck } from '@usesense/web-sdk/address';
+
+// The demo runs Flows with address steps, so it adds the address check to the
+// runner. Apps that never verify addresses leave this import out and never
+// download the address code.
+AddressCheck.register();
 
 // ---------------------------------------------------------------------------
 // Mock session data generator

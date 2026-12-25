@@ -85,12 +85,25 @@ The client result is for your UI only. Decide on your server, from the `flow_run
 | `network_unavailable` | Let the person retry when they are back online. |
 | `permission_denied` | Camera access was refused; explain how to allow it. |
 | `provider_unavailable` | A verification provider is down; retry later. |
-| `unsupported_action` | The Flow uses a step this SDK version cannot show; upgrade the SDK. |
+| `unsupported_action` | The Flow uses a step this SDK version cannot show; upgrade the SDK. For an address step, register the address entry (below). |
 | `cancelled`, `invalid_input`, `unknown` | `invalid_input` is shown inline by the runner; treat the rest as a failed attempt. |
 
 `serverCode` carries the server's own error code when there is one.
 
-**5. Location steps.** A Flow can ask for one location reading (the "here now" check). The runner declares the `location_v1` capability on load and on every advance, so the server only sends the step to SDK versions that can show it. The screen explains the request first and calls the browser's Geolocation API only when the person presses "Share my location", even if the permission was granted on an earlier visit. It then keeps the most accurate reading from up to 10 seconds of sampling, counted from the first reading so that time spent on the browser's prompt costs nothing, and offers "Continue" or "Continue without location". It submits `latitude`, `longitude`, `accuracy_m` (whole metres), `attested: false` (the web has no device attestation) and `rung`.
+**The address check entry point.** Location, address, check-in, door and agent visit steps (Human at Address, items 5 to 7 below) ship in a separate entry point, so an app that does not verify addresses never downloads them. Add it once, before a Flow runs:
+
+```typescript
+import { flows } from '@usesense/web-sdk';
+import { AddressCheck } from '@usesense/web-sdk/address';
+
+AddressCheck.register(); // or: import { registerAddress } ... registerAddress()
+
+const result = await flows.run({ flowRunId, sdkToken });
+```
+
+Registered, the runner declares the address capabilities below and shows the address steps. Without it, the runner declares only `device_signals_v1`: the server sends a plain form for the address, so a typed address still works, and the other address kinds are not sent. Register before `flows.run` or `<FlowRunner>` mounts: a run reads its capabilities when it starts. The `AddressCheck` name matches the iOS (`UseSenseAddress`) and Android (`ai.usesense:sdk-address`) modules.
+
+**5. Location steps.** A Flow can ask for one location reading (the "here now" check). With the address entry registered, the runner declares the `location_v1` capability on load and on every advance, so the server only sends the step to SDK versions that can show it. The screen explains the request first and calls the browser's Geolocation API only when the person presses "Share my location", even if the permission was granted on an earlier visit. It then keeps the most accurate reading from up to 10 seconds of sampling, counted from the first reading so that time spent on the browser's prompt costs nothing, and offers "Continue" or "Continue without location". It submits `latitude`, `longitude`, `accuracy_m` (whole metres), `attested: false` (the web has no device attestation) and `rung`.
 
 The step never fails the run. A refused permission, a timeout, an unavailable position, a browser without geolocation and a page that is not served over https each show their own message and still continue, without coordinates. Two things to know when you embed the runner:
 
@@ -101,7 +114,7 @@ When the step asks for a photo of the building (`requireFrontagePhoto`), the scr
 
 Nothing is read in the background, and nothing is read at all unless the Flow has a location step. Wording is under `copy.location` (see White-labeling).
 
-**6. Address steps (Human at Address).** Three more capture kinds, each declared to the server only where this page can complete it, so a page that cannot is sent the server's fallback instead:
+**6. Address steps (Human at Address).** Three more capture kinds, from the address entry, each declared to the server only where this page can complete it, so a page that cannot is sent the server's fallback instead:
 
 | Kind | Capability | Declared | What the person does |
 | --- | --- | --- | --- |
@@ -130,9 +143,9 @@ https://your-site.example/check-in#n=...&a=check_in&w=...&code=...
 A fragment never leaves the browser, so the one-time code is not written to your server's or a proxy's access logs and is not sent in a `Referer` header. The query form (`?code=`) also works, but avoid it. Then call, on that page:
 
 ```typescript
-import { flows } from '@usesense/web-sdk';
+import { AddressCheck } from '@usesense/web-sdk/address';
 
-const { received, messageKey } = await flows.checkIn({ displayName: 'Your bank' });
+const { received, messageKey } = await AddressCheck.open({ displayName: 'Your bank' });
 // received: true when the server took the check-in in (a person reviews it)
 // messageKey: the server's wording key, e.g. 'check_in.recorded'
 ```

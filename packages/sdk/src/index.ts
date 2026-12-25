@@ -86,8 +86,7 @@ export { flows, FlowRunner, createFlowsClient, FlowError } from './flows';
 export {
   resolveTheme, mergeAppearance, injectBrandFonts, flowThemeToEngineTheme, LIGHT_THEME, DARK_THEME,
   collectDeviceBinding, deviceBindingFrom, waitForForeground, deviceSignalsNeedsReload,
-  DEVICE_SIGNALS_CAPABILITY, FLOW_RUNNER_CAPABILITIES, LOCATION_CAPABILITY,
-  ADDRESS_CAPABILITY, CHECK_IN_CAPABILITY, DOOR_PHOTO_CAPABILITY, VISIT_CAPABILITY,
+  DEVICE_SIGNALS_CAPABILITY, FLOW_RUNNER_CAPABILITIES, runnerCapabilities,
 } from './flows';
 export type {
   FlowTheme, ThemePreference, FlowAppearance, AppearanceColors, AppearanceTypography, AppearanceShape,
@@ -99,8 +98,9 @@ export type {
   FlowErrorCode, FlowOutcome, FlowRunResult, FlowRunState, FlowRunView,
   FormField, FormFieldError, FormFieldType,
   InfoAction, InfoBullet, InfoBulletIcon, InfoCta, InfoSecondaryCta,
-  PendingAction, RunFlowOptions, AppearanceCapture,
-  CheckInLinkOptions, CheckInLinkResult, SubjectAddress, VisitBand, VisitConfig,
+  PendingAction, DocumentRetake, RunFlowOptions, AppearanceCapture,
+  SubjectAddress, VisitBand, VisitConfig,
+  FlowRunnerExtension, FlowRunExtension, FlowRunHost, FlowRenderContext, FlowExtensionScreen, FlowEndAction,
 } from './flows';
 
 // ── Silent device check (Your KYC) ──────────────────────────────────────
@@ -377,3 +377,20 @@ export type {
   ErrorCode,
   UseSenseError,
 } from './types';
+
+// ── Uploads (UPLOAD-v1) ──
+// One upload experience for every file the SDK sends: a queue with real
+// byte progress, quiet retries, offline pause and retake, the upload copy
+// group, the shared image prep, and the components the SDK screens use.
+export { subscribeUploadEvents } from './upload/events';
+export type { UploadEvent, UploadEventName, UploadEventListener, UploadKind, UploadProgressData, UploadFailedData } from './upload/events';
+export { UPLOAD_COPY_DEFAULTS } from './upload/copy';
+export type { UploadCopy } from './upload/copy';
+export { UploadQueue, sharedUploadQueue, UploadRetakeError } from './upload/queue';
+export type { UploadState, UploadPhase, UploadSnapshot, UploadAttempt, UploadSpec, UploadHandle, UploadQueueOptions, Connectivity } from './upload/queue';
+export { prepareImage, IMAGE_MAX_EDGE, IMAGE_JPEG_QUALITY, ImageTooLargeError } from './upload/image-prep';
+export type { PreparedImage, ImageKind, ImagePrepEnv } from './upload/image-prep';
+export { setDefaultTransport, UPLOAD_LIMITS } from './upload/transport';
+export type { Transport, TransportRequest, TransportResponse } from './upload/transport';
+export { UploadInlineCard, UploadThumbnailTray, UploadBar, useUploadSnapshot } from './upload/ui';
+export type { UploadInlineCardProps, TrayItem } from './upload/ui';
