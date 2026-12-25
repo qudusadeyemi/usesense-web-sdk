@@ -84,7 +84,7 @@ export async function pdfFirstPageToJpegBase64(data: ArrayBuffer): Promise<strin
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     await page.render({ canvasContext: ctx, viewport }).promise;
 
-    return canvas.toDataURL('image/jpeg', 0.92).split(',')[1] ?? '';
+    return canvas.toDataURL('image/jpeg', 0.8).split(',')[1] ?? '';
   } finally {
     void pdf.destroy();
   }

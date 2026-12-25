@@ -1,3 +1,4 @@
+import type { UploadEvent } from '../upload/events';
 /**
  * Public types for the Flows runner.
  *
@@ -473,4 +474,12 @@ export interface RunFlowOptions {
   displayName?: string;
   /** Fired when the subject (or the SDK) cancels mid-run. */
   onCancel?: () => void;
+  /**
+   * Every upload of the run (documents, photos, the face scan), with the
+   * names the native SDKs and the wrappers use: UPLOAD_STARTED,
+   * UPLOAD_PROGRESS, UPLOAD_COMPLETED (`{ item_id, kind, bytes_sent,
+   * bytes_total, percent }`) and UPLOAD_FAILED (`{ item_id, kind, reason,
+   * retryable }`).
+   */
+  onUploadEvent?: (event: UploadEvent) => void;
 }

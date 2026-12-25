@@ -23,7 +23,12 @@ import {
   startDocumentExtraction,
   submitDocumentImage,
 } from '../documents';
-import { prepareDocumentImage } from '../prepare-document-image';
+import { prepareImage } from '../upload/image-prep';
+import { sharedUploadQueue, type UploadHandle, type UploadSnapshot } from '../upload/queue';
+import { UploadInlineCard, useUploadSnapshot } from '../upload/ui';
+import { PrimaryButton, SecondaryButton, Spinner, ThemeCtx } from '../flows/ui';
+import { LIGHT_THEME } from '../flows/theme';
+import type { DocumentResult } from '../documents';
 import {
   cancel as cancelMachine,
   currentStep,
@@ -72,7 +77,7 @@ export interface VerificationFlowProps {
 type DocumentStepStage =
   | { stage: 'starting' }
   | { stage: 'capturing'; session: DocumentSession }
-  | { stage: 'submitting'; session: DocumentSession }
+  | { stage: 'submitting'; session: DocumentSession; handle: UploadHandle<DocumentResult>; previewUrl: string | null }
   | { stage: 'error'; message: string };
 
 export function VerificationFlow({
@@ -89,6 +94,8 @@ export function VerificationFlow({
   const [state, setState] = useState<FlowState>(() => initMachine(steps));
   const [biometricSession, setBiometricSession] = useState<CaptureSessionData | null>(null);
   const [docStage, setDocStage] = useState<DocumentStepStage | null>(null);
+  // Bumped by Try again on the error screen: starts the document session again.
+  const [docAttempt, setDocAttempt] = useState(0);
   const cancelledRef = useRef(false);
 
   const step = currentStep(state);
@@ -152,7 +159,7 @@ export function VerificationFlow({
     return () => {
       cancelled = true;
     };
-  }, [step, apiKey, apiBaseUrl, environment, onError]);
+  }, [step, apiKey, apiBaseUrl, environment, onError, docAttempt]);
 
   const handleBiometricComplete = useCallback(
     (result: Parameters<NonNullable<Parameters<typeof VerificationCaptureEngine>[0]['onComplete']>>[0]) => {
@@ -161,8 +168,11 @@ export function VerificationFlow({
     [],
   );
 
+  // The document goes through the shared upload queue: the shared image
+  // prep, real byte progress on an inline card, quiet retries. A network or
+  // server error never ends the flow: the card offers Try again.
   const handleDocumentCapture = useCallback(
-    async (blob: Blob) => {
+    (blob: Blob) => {
       if (!step || step.kind !== 'document') return;
       if (!docStage || docStage.stage !== 'capturing') return;
       if (!environment) {
@@ -170,40 +180,40 @@ export function VerificationFlow({
         return;
       }
       const { session } = docStage;
-      setDocStage({ stage: 'submitting', session });
-      try {
-        // <DocumentCapture/> already produced a prepared JPEG, but we need
-        // the dimensions (and a canonical re-encode) for the submit payload.
-        const prepared = await prepareDocumentImage({ source: blob });
-        const submitted = await submitDocumentImage({
+      const handle = sharedUploadQueue().add({
+        kind: step.documentType === 'proof_of_address' ? 'proof_of_address' : 'document',
+        prepare: () => prepareImage(blob, 'document'),
+        send: (image, a) => submitDocumentImage({
           apiKey,
           apiBaseUrl,
           environment,
           session,
-          image: {
-            blob: prepared.blob,
-            width: prepared.width,
-            height: prepared.height,
-            byteLength: prepared.byteLength,
-          },
+          image: { blob: image.blob, width: image.width, height: image.height, byteLength: image.byteLength },
           side: step.side,
-        });
+          signal: a.signal,
+          idempotencyKey: a.idempotencyKey,
+          onProgress: a.onProgress,
+          onBodySent: a.onBodySent,
+        }),
+      });
+      let previewUrl: string | null = null;
+      try { previewUrl = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(blob) : null; } catch { previewUrl = null; }
+      setDocStage({ stage: 'submitting', session, handle, previewUrl });
+      const un = handle.subscribe((snap: UploadSnapshot<DocumentResult>) => {
+        if (snap.state.phase !== 'done') return;
+        un();
         setState((prev) =>
           recordResult(prev, {
             kind: 'document',
             documentType: step.documentType,
             idSubtype: step.idSubtype,
             side: step.side,
-            result: submitted,
+            result: snap.value!,
           }),
         );
-      } catch (err) {
-        const message = `Document submit failed: ${(err as Error)?.message ?? err}`;
-        setDocStage({ stage: 'error', message });
-        onError(message);
-      }
+      });
     },
-    [step, docStage, apiBaseUrl, environment, onError],
+    [step, docStage, apiKey, apiBaseUrl, environment, onError],
   );
 
   const handleCancel = useCallback(() => {
@@ -216,10 +226,11 @@ export function VerificationFlow({
   const inferredEnv = useMemo(() => environment, [environment]);
 
   if (!step) return null; // complete or cancelled
+  const theme = primaryColor ? { ...LIGHT_THEME, primary: primaryColor } : LIGHT_THEME;
 
   if (step.kind === 'biometric') {
     if (!biometricSession) {
-      return <FlowLoading message="Preparing biometric session…" />;
+      return <ThemeCtx.Provider value={theme}><FlowLoading message="Preparing biometric session…" /></ThemeCtx.Provider>;
     }
     return (
       <VerificationCaptureEngine
@@ -236,13 +247,28 @@ export function VerificationFlow({
 
   // document step
   if (!docStage || docStage.stage === 'starting') {
-    return <FlowLoading message="Preparing document session…" />;
+    return <ThemeCtx.Provider value={theme}><FlowLoading message="Preparing document session…" /></ThemeCtx.Provider>;
   }
   if (docStage.stage === 'submitting') {
-    return <FlowLoading message="Submitting document…" />;
+    const { session, handle, previewUrl } = docStage;
+    const back = () => {
+      handle.cancel();
+      if (previewUrl) { try { URL.revokeObjectURL(previewUrl); } catch { /* gone */ } }
+      setDocStage({ stage: 'capturing', session });
+    };
+    return (
+      <ThemeCtx.Provider value={theme}>
+        <DocumentSending handle={handle} previewUrl={previewUrl} color={theme.primary} onBack={back} />
+      </ThemeCtx.Provider>
+    );
   }
   if (docStage.stage === 'error') {
-    return <FlowLoading message={docStage.message} />;
+    // An error screen, never the loader: what went wrong, and a way on.
+    return (
+      <ThemeCtx.Provider value={theme}>
+        <FlowError message={docStage.message} color={theme.primary} onRetry={() => setDocAttempt((n) => n + 1)} onCancel={handleCancel} />
+      </ThemeCtx.Provider>
+    );
   }
   return (
     <DocumentCapture
@@ -259,23 +285,63 @@ export function VerificationFlow({
   );
 }
 
+const OVERLAY: React.CSSProperties = {
+  position: 'fixed',
+  inset: 0,
+  background: LIGHT_THEME.bg,
+  color: LIGHT_THEME.fg,
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: 16,
+  padding: 24,
+  boxSizing: 'border-box',
+  fontFamily: LIGHT_THEME.fontBody,
+  fontSize: '0.95rem',
+  zIndex: 9999,
+};
+
 function FlowLoading({ message }: { message: string }): JSX.Element {
   return (
-    <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        background: 'rgba(28,26,23,0.92)',
-        color: '#FDFCFA',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        fontFamily: "'DM Sans', sans-serif",
-        fontSize: '0.95rem',
-        zIndex: 9999,
-      }}
-    >
-      {message}
+    <div style={OVERLAY} role="status" aria-live="polite">
+      <Spinner color={LIGHT_THEME.primary} />
+      <span>{message}</span>
+    </div>
+  );
+}
+
+/** The document on its way: the inline card, with Cancel (back to the camera) and Try again. */
+function DocumentSending({ handle, previewUrl, color, onBack }: { handle: UploadHandle<DocumentResult>; previewUrl: string | null; color: string; onBack: () => void }): JSX.Element {
+  const snap = useUploadSnapshot(handle);
+  return (
+    <div style={OVERLAY}>
+      <div style={{ width: '100%', maxWidth: 380, display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <UploadInlineCard
+          snapshot={snap}
+          name="Document"
+          previewUrl={previewUrl}
+          color={color}
+          onCancel={onBack}
+          onRetry={() => handle.retry()}
+          onKeepWaiting={() => handle.keepWaiting()}
+          onRetake={onBack}
+          retakeLabel="Take the photo again"
+        />
+      </div>
+    </div>
+  );
+}
+
+/** What went wrong, with Try again and Cancel. */
+function FlowError({ message, color, onRetry, onCancel }: { message: string; color: string; onRetry: () => void; onCancel: () => void }): JSX.Element {
+  return (
+    <div style={OVERLAY}>
+      <div role="alert" style={{ maxWidth: 380, textAlign: 'center', fontSize: 15 }}>{message}</div>
+      <div style={{ width: '100%', maxWidth: 380, display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <PrimaryButton color={color} onClick={onRetry}>Try again</PrimaryButton>
+        <SecondaryButton onClick={onCancel}>Cancel</SecondaryButton>
+      </div>
     </div>
   );
 }

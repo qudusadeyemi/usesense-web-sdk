@@ -30,6 +30,7 @@ import { placeWordFor, visitWaitFor, type VisitDraft } from './visit';
 import { buildCheckInBody, checkInOutcomeCopy, type CheckInBurst } from './check-in';
 import { isStepRefusal, stepRefusedText } from './step-refusal';
 import { addressCapabilities } from './capabilities';
+import type { UploadAttempt } from '../upload/queue';
 
 /** The registry name of the address extension. */
 export const ADDRESS_EXTENSION_NAME = 'address';
@@ -159,8 +160,10 @@ class AddressRun implements FlowRunExtension {
   }
 
   /** Store a photo through the run's document route; resolves to its id and the vision result. */
-  private async uploadPhoto(data: string, documentType: string, captureMethod: 'camera' | 'upload'): Promise<DoorUploadResult> {
-    const r = await this.host.client.uploadDocument({ data, mimeType: 'image/jpeg', side: 'single', documentType, captureMethod });
+  private async uploadPhoto(data: string, documentType: string, captureMethod: 'camera' | 'upload', attempt?: UploadAttempt): Promise<DoorUploadResult> {
+    // One attempt of the surface's upload item: its signal, key and progress.
+    const r = await this.host.client.uploadDocument({ data, mimeType: 'image/jpeg', side: 'single', documentType, captureMethod },
+      attempt ? { signal: attempt.signal, idempotencyKey: attempt.idempotencyKey, onProgress: attempt.onProgress, onBodySent: attempt.onBodySent } : undefined);
     if (r.status === 'failed' || !r.document_id) throw new FlowError('unknown', r.message ?? 'The photo was not stored');
     return { documentId: r.document_id, vision: readVision(r.vision) };
   }
@@ -190,7 +193,7 @@ class AddressRun implements FlowRunExtension {
           // The photo of the building on a location step. Deliberately not the
           // document path: no loading screen, no advance, and a failure is the
           // surface's to report, never the run's.
-          onUploadFrontage={(data, captureMethod) => this.uploadPhoto(data, FRONTAGE_DOCUMENT_TYPE, captureMethod)}
+          onUploadFrontage={(data, captureMethod, attempt) => this.uploadPhoto(data, FRONTAGE_DOCUMENT_TYPE, captureMethod, attempt)}
           onSubmit={submit}
         />;
       case 'address':
@@ -232,7 +235,7 @@ class AddressRun implements FlowRunExtension {
           notice={notice}
           // A door photo: stored on its own, like the frontage photo, as each
           // shutter is pressed. The step advances once with the stored ids.
-          onUpload={(data) => this.uploadPhoto(data, DOOR_DOCUMENT_TYPE, 'camera')}
+          onUpload={(data, attempt) => this.uploadPhoto(data, DOOR_DOCUMENT_TYPE, 'camera', attempt)}
           onSubmit={submit}
         />;
       }

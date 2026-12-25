@@ -36,7 +36,7 @@ const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0))
 const button = (label: string) => [...host.querySelectorAll('button')].find((b) => b.textContent === label) as HTMLButtonElement;
 const click = (label: string) => act(async () => { button(label).click(); });
 
-function setup(over: { media?: DoorMedia | null; upload?: (b: string) => Promise<string> } = {}) {
+function setup(over: { media?: DoorMedia | null; upload?: (b: string, attempt?: { idempotencyKey: string }) => Promise<string> } = {}) {
   const order: string[] = [];
   const track = { stop: vi.fn() };
   const media: DoorMedia = over.media === undefined ? {
@@ -173,7 +173,7 @@ describe('door photo screen', () => {
     expect(host.querySelectorAll('img')).toHaveLength(0);
   });
 
-  it('offers a way on when photos keep failing to upload: photos [] with camera_error unavailable', async () => {
+  it('offers a way on when the server will not store any photo: photos [] with camera_error unavailable', async () => {
     const s = setup({ upload: async () => { throw new Error('503'); } });
     await mount(s);
     await click('Open the camera');
@@ -185,6 +185,36 @@ describe('door photo screen', () => {
     expect(s.onSubmit).toHaveBeenCalledWith({ capability: 'photo', photos: [], camera_error: 'unavailable' });
     expect(s.track.stop).toHaveBeenCalled();
     expect(revoked).toEqual(['blob:1']);
+  });
+
+  it('keeps photos on a network failure: Try again with the same key, never an empty answer', async () => {
+    let fail = true;
+    const keys: string[] = [];
+    const s = setup({ upload: async (_b64: string, attempt?: { idempotencyKey: string }) => {
+      keys.push(attempt?.idempotencyKey ?? '');
+      if (keys.length === 1) return 'doc_ok';
+      if (fail) throw Object.assign(new Error('offline'), { code: 'network_unavailable' });
+      return 'doc_2';
+    } });
+    await mount(s);
+    await click('Open the camera');
+    await click('Take photo');
+    await flush();
+    await click('Take another photo');
+    for (let i = 0; i < 4; i++) await flush();
+    // The second photo failed after its retries: it stays, with Try again.
+    expect(host.querySelector('[data-state="failed"]')).not.toBeNull();
+    expect(host.textContent).toContain("Couldn't send this photo. Your photo is saved.");
+    expect(button('Continue without photos')).toBeUndefined();
+    const secondKey = keys[1];
+    expect(keys.slice(1).every((k) => k === secondKey)).toBe(true);
+    fail = false;
+    await click('Try again');
+    for (let i = 0; i < 3; i++) await flush();
+    expect(keys[keys.length - 1]).toBe(secondKey);
+    await click('Use these photos');
+    await flush();
+    expect(s.onSubmit.mock.calls[0][0].photos.map((p: { document_id: string }) => p.document_id)).toEqual(['doc_ok', 'doc_2']);
   });
 
   it('never traps the person when the camera is refused', async () => {

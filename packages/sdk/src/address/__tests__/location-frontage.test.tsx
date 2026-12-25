@@ -160,8 +160,10 @@ describe('frontage photo upload', () => {
     await pick(file);
     expect(prepare).toHaveBeenCalledWith(file);
     // jsdom's file input has no capture support, so this is truthfully an upload.
-    expect(upload).toHaveBeenCalledWith('B64', 'upload');
-    expect(statuses()[1].textContent).toBe('Adding your photo…');
+    expect(upload).toHaveBeenCalledWith('B64', 'upload', expect.objectContaining({ idempotencyKey: expect.any(String), attempt: 0 }));
+    // The stage in the upload words (UPLOAD-v1), with the photo's small card.
+    expect(statuses()[1].textContent).toMatch(/^(Sending your photo|Checking your photo)$/);
+    expect(host.querySelector('[role="progressbar"]')).not.toBeNull();
     expect(statuses()[0].textContent).toBe(''); // the location's line is untouched
     expect(button(LABEL)!.disabled).toBe(true);
     expect(fileInput()!.disabled).toBe(true);

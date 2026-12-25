@@ -16,16 +16,16 @@
  * ids: see DOOR_DOCUMENT_TYPE and buildDoorInputs.
  */
 
-import { computeResizeTarget } from '../prepare-document-image';
+import { IMAGE_JPEG_QUALITY, IMAGE_MAX_EDGE, preparedSize } from '../upload/image-prep';
 import { newBurstId, toWireBurst, type CheckInBurst } from './check-in';
 import { FRONTAGE_DOCUMENT_TYPE } from './frontage';
 
 /** Capture capability reported for a web door capture (DR-5): photos only. */
 export const DOOR_CAPABILITY_VALUE = 'photo';
 /** Long edge of a door photo, pixels (DR-17). */
-export const DOOR_MAX_LONG_EDGE = 960;
+export const DOOR_MAX_LONG_EDGE = IMAGE_MAX_EDGE.door_photo;
 /** JPEG quality of a door photo (DR-17). */
-export const DOOR_JPEG_QUALITY = 0.8;
+export const DOOR_JPEG_QUALITY = IMAGE_JPEG_QUALITY;
 /** One to three photos (DR-15). */
 export const DOOR_MIN_PHOTOS = 1;
 export const DOOR_MAX_PHOTOS = 3;
@@ -49,8 +49,8 @@ export function doorCameraConstraints(): MediaStreamConstraints {
 
 /** The size a frame is drawn at: 960 px on the long edge, never upscaled. */
 export function doorFrameSize(width: number, height: number): { width: number; height: number } {
-  const t = computeResizeTarget({ width, height, maxLongEdge: DOOR_MAX_LONG_EDGE });
-  return { width: t.width, height: t.height };
+  // The shared image prep's size for a door photo (upload/image-prep.ts).
+  return preparedSize('door_photo', width, height);
 }
 
 /**

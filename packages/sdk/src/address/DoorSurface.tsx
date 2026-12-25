@@ -29,6 +29,9 @@ import { txt, type FlowCopy } from '../flows/copy';
 import { PrimaryButton, SecondaryButton, useCopy, useTheme } from '../flows/ui';
 import { AddressIllustration } from './illustrations/AddressIllustration';
 import { visionBlurredText, visionRefusal, visionRefusalText, visionSeenText, type VisionResult } from './vision';
+import { sharedUploadQueue, UploadRetakeError, type UploadAttempt, type UploadHandle, type UploadSnapshot } from '../upload/queue';
+import { UploadThumbnailTray } from '../upload/ui';
+import { uploadText } from '../upload/copy';
 
 /** What storing one door photo answers: its id, and what the vision check saw when it is on. */
 export interface DoorUploadResult {
@@ -45,12 +48,13 @@ interface Shot {
   key: number;
   url: string;
   capturedAt: string;
-  status: 'uploading' | 'done' | 'failed';
-  documentId?: string;
+  /** Its upload item: the state, the stored id and what the vision check saw all live there. */
+  handle: UploadHandle<DoorUploadResult>;
   burst?: Promise<CheckInBurst | null>;
-  /** What the vision check saw (DR-16), when it is on. */
-  vision?: VisionResult | null;
 }
+
+const shotPhase = (s: Shot) => s.handle.snapshot().state.phase;
+const inFlight = (s: Shot) => { const p = shotPhase(s); return p !== 'done' && p !== 'failed' && p !== 'needsRetake' && p !== 'cancelled'; };
 
 export function cameraErrorText(reason: string, d?: FlowCopy['door']): string {
   if (reason === 'denied' || reason === 'blocked') {
@@ -76,7 +80,7 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
    * refusal (`not_checked:frontage_blur`, `interior_image`,
    * `vision_unavailable`) is said in words and the photo is taken again.
    */
-  onUpload: (base64: string) => Promise<string | DoorUploadResult>;
+  onUpload: (base64: string, attempt?: UploadAttempt) => Promise<string | DoorUploadResult>;
   onSubmit: (inputs: Record<string, unknown>) => void;
   media?: DoorMedia | null;
   env?: LocationEnv;
@@ -86,6 +90,8 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
   const t = useTheme();
   const copy = useCopy();
   const d = copy?.door;
+  const copyRef = useRef(copy);
+  copyRef.current = copy;
   const mediaRef = useRef<DoorMedia | null>(null);
   if (mediaRef.current === null) {
     mediaRef.current = media !== undefined ? media
@@ -102,6 +108,8 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
     shotsRef.current = fn(shotsRef.current);
     setShots(shotsRef.current);
   };
+  // Bumped when any photo's upload changes, so the tray redraws.
+  const [, setTick] = useState(0);
   const [accuracy, setAccuracy] = useState<number | null>(null);
   const [status, setStatus] = useState('');
   // Why the vision check refused the last photo; cleared by the next one.
@@ -127,6 +135,9 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
   const dropLocalCopies = () => {
     for (const s of shotsRef.current) { try { URL.revokeObjectURL(s.url); } catch { /* already gone */ } }
   };
+  const cancelUploads = () => {
+    for (const s of shotsRef.current) if (inFlight(s)) s.handle.cancel();
+  };
 
   useEffect(() => {
     mountedRef.current = true;
@@ -137,6 +148,7 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
       mountedRef.current = false;
       stopCamera();
       cancelsRef.current.forEach((c) => c());
+      cancelUploads();
       dropLocalCopies();
     };
   }, []);
@@ -236,55 +248,81 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
       if (acc != null) setAccuracy(acc);
     });
     const url = URL.createObjectURL(blob);
-    updateShots((prev) => [...prev, { key, url, capturedAt, status: 'uploading', burst }]);
-    setStatus(txt(d?.uploading, 'Adding your photo…'));
     setVisionNotice(null);
-    let documentId: string | null = null;
-    let vision: VisionResult | null = null;
-    let refused: ReturnType<typeof visionRefusal> = null;
-    try {
-      const b64 = await (toBase64 ?? blobToBase64)(blob);
-      const r = await onUpload(b64);
-      if (typeof r === 'string') documentId = r || null;
-      else { documentId = r.documentId || null; vision = r.vision ?? null; }
-    } catch (e) {
-      documentId = null;
-      refused = visionRefusal(e);
-    }
-    // Gone while uploading: the unmount already dropped the local copies.
-    if (!mountedRef.current) { try { URL.revokeObjectURL(url); } catch { /* already gone */ } return; }
-    if (refused) {
-      // Nothing was stored: the photo leaves the list and is taken again.
-      // The check being down is never a failure: no "continue without".
-      try { URL.revokeObjectURL(url); } catch { /* already gone */ }
-      updateShots((prev) => prev.filter((s) => s.key !== key));
-      setVisionNotice(visionRefusalText(refused, d));
-      setStatus('');
-      shutterRef.current?.focus();
-      return;
-    }
-    updateShots((prev) => prev.map((s) => (s.key === key ? { ...s, status: documentId ? 'done' : 'failed', documentId: documentId ?? undefined, vision } : s)));
-    const count = shotsRef.current.findIndex((s) => s.key === key) + 1;
-    setStatus(documentId
-      ? txt(d?.photoCount, 'Photo {n} of up to {max} added.').replace('{n}', String(count)).replace('{max}', String(maxPhotos))
-      : txt(d?.uploadFailed, 'That photo did not upload. Take it again.'));
+    // Uploaded at once, in the background: the person can keep shooting.
+    // A refusal by the vision check marks this photo for a retake; the check
+    // being down (503) is retried quietly like any server error.
+    const handle = sharedUploadQueue().add<string, DoorUploadResult>({
+      kind: 'door_photo',
+      prepare: () => (toBase64 ?? blobToBase64)(blob),
+      send: async (b64, attempt) => {
+        try {
+          const r = await onUpload(b64, attempt);
+          const out: DoorUploadResult = typeof r === 'string' ? { documentId: r } : r;
+          if (!out.documentId) throw new Error('The photo was not stored');
+          return out;
+        } catch (e) {
+          const refused = visionRefusal(e);
+          if (refused === 'blur_failed' || refused === 'interior') throw new UploadRetakeError(refused, visionRefusalText(refused, copyRef.current?.door));
+          throw e;
+        }
+      },
+    });
+    updateShots((prev) => [...prev, { key, url, capturedAt, handle, burst }]);
+    const n = shotsRef.current.length;
+    setStatus('');
+    handle.subscribe((snap: UploadSnapshot<DoorUploadResult>) => {
+      if (!mountedRef.current) return;
+      setTick((x) => x + 1);
+      const p = snap.state.phase;
+      if (p === 'done') {
+        const count = shotsRef.current.findIndex((s) => s.key === key) + 1;
+        setStatus(txt(d?.photoCount, 'Photo {n} of up to {max} added.').replace('{n}', String(count || n)).replace('{max}', String(maxPhotos)));
+      } else if (p === 'needsRetake') {
+        setVisionNotice(snap.state.message ?? null);
+        setStatus('');
+        shutterRef.current?.focus();
+      } else if (p === 'failed') {
+        // A network fault keeps the photo for Try again; a refused one is taken again.
+        setStatus(snap.state.retryable
+          ? uploadText(copyRef.current?.upload, 'failed', { item: uploadText(copyRef.current?.upload, 'itemPhoto') })
+          : txt(d?.uploadFailed, 'That photo did not upload. Take it again.'));
+      }
+    });
   };
 
   const remove = (key: number) => {
     const gone = shotsRef.current.find((s) => s.key === key);
-    if (gone) URL.revokeObjectURL(gone.url);
+    if (gone) {
+      if (inFlight(gone)) gone.handle.cancel();
+      URL.revokeObjectURL(gone.url);
+    }
     updateShots((prev) => prev.filter((s) => s.key !== key));
+    if (gone && shotPhase(gone) === 'needsRetake') setVisionNotice(null);
     shutterRef.current?.focus();
   };
 
+  // "Use these photos": waits for the uploads still going, saying so, then
+  // advances with every photo stored.
+  const [finishing, setFinishing] = useState(false);
   const finish = async () => {
-    const done = shotsRef.current.filter((s) => s.status === 'done' && s.documentId);
-    if (done.length < minPhotos) return;
+    const usable = () => shotsRef.current.filter((s) => shotPhase(s) === 'done' || inFlight(s));
+    if (usable().length < minPhotos) return;
+    const pending = shotsRef.current.filter(inFlight);
+    if (pending.length > 0) {
+      setFinishing(true);
+      setStatus(uploadText(copy?.upload, 'waiting'));
+      await Promise.all(pending.map((s) => s.handle.settled()));
+      if (!mountedRef.current) return;
+      setFinishing(false);
+    }
+    const done = shotsRef.current.filter((s) => shotPhase(s) === 'done' && s.handle.snapshot().value?.documentId);
+    if (done.length < minPhotos) { setStatus(''); return; }
     setPhase('submitting');
     stopCamera();
     if (pendingBurstsRef.current > 0) setStatus(txt(d?.finishingLocation, 'Finishing the location reading for your photos…'));
     const photos: DoorPhoto[] = [];
-    for (const s of done) photos.push({ documentId: s.documentId!, capturedAt: s.capturedAt, burst: (await s.burst) ?? null });
+    for (const s of done) photos.push({ documentId: s.handle.snapshot().value!.documentId, capturedAt: s.capturedAt, burst: (await s.burst) ?? null });
     if (!mountedRef.current) return;
     dropLocalCopies();
     updateShots(() => []);
@@ -292,24 +330,32 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
   };
 
   /**
-   * Continue without photos. After a camera that would not open, with the
-   * contract's reason for it; after uploads that failed, as `unavailable`
-   * (the contract allows `camera_error` only with `photos: []`, and a photo
-   * that cannot be stored is a camera that cannot give one).
+   * Continue without photos, with the contract's `camera_error` (`denied`
+   * or `unavailable`, only with `photos: []`). Offered after a camera that
+   * would not open, and after photos the server would not store at all.
+   * Never after a network fault: the contract has no reason for one, and
+   * the photos are kept for Try again.
    */
   const skip = (reason: string = errorReason) => {
     stopCamera();
     cancelsRef.current.forEach((c) => c());
+    cancelUploads();
     dropLocalCopies();
     updateShots(() => []);
     onSubmit(buildDoorInputs([], contractCameraError(reason)));
   };
 
-  const uploading = shots.some((s) => s.status === 'uploading');
-  const ready = shots.filter((s) => s.status === 'done').length >= minPhotos && !uploading;
-  // An upload failed and the photos stored are not enough to go on: a way out.
-  const stuck = shots.some((s) => s.status === 'failed') && !ready && !uploading;
-  const held = busy || phase === 'submitting';
+  const uploading = shots.some(inFlight);
+  const stored = shots.filter((s) => shotPhase(s) === 'done').length;
+  // Photos still sending count: "Use these photos" waits for them.
+  const ready = stored + shots.filter(inFlight).length >= minPhotos && (stored > 0 || uploading);
+  // Every photo failed in a way Try again cannot fix (the server would not
+  // store it) and none is stored: a way out. A network failure (retryable)
+  // keeps its photo with Try again, and a stored photo is never thrown away.
+  const failed = shots.filter((s) => shotPhase(s) === 'failed');
+  const unstorable = (s: Shot) => { const st = s.handle.snapshot().state; return st.phase === 'failed' && !st.retryable; };
+  const stuck = failed.length > 0 && failed.every(unstorable) && stored === 0 && !uploading;
+  const held = busy || phase === 'submitting' || finishing;
 
   return (
     <section aria-labelledby={titleId} style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', maxWidth: 420 }}>
@@ -347,23 +393,21 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
               ? txt(d?.accuracy, 'Location accurate to about {accuracy} m').replace('{accuracy}', String(Math.round(accuracy)))
               : txt(d?.noLocation, 'Location not read yet.')}
           </p>
-          {shots.length > 0 && (
-            <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', gap: 8 }}>
-              {shots.map((s, i) => (
-                <li key={s.key} style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'center' }}>
-                  <img src={s.url} alt={txt(d?.photoAlt, 'Photo {n}').replace('{n}', String(i + 1))} style={{ width: 72, height: 96, objectFit: 'cover', borderRadius: 8, border: `1px solid ${s.status === 'failed' ? t.destructive : t.border}` }} />
-                  <button type="button" disabled={held} onClick={() => remove(s.key)} aria-label={`${txt(d?.retake, 'Remove')} ${i + 1}`}
-                    style={{ background: 'none', border: 'none', color: t.fg, textDecoration: 'underline', cursor: 'pointer', fontFamily: t.fontBody, fontSize: 12 }}>
-                    {txt(d?.retake, 'Remove')}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          {shots.some((s) => s.vision) && (
+          <UploadThumbnailTray
+            color={color}
+            disabled={held}
+            announce={false}
+            removeLabel={txt(d?.retake, 'Remove')}
+            items={shots.map((s, i) => ({ key: s.key, url: s.url, alt: txt(d?.photoAlt, 'Photo {n}').replace('{n}', String(i + 1)), snapshot: s.handle.snapshot() }))}
+            onRemove={(k) => remove(k as number)}
+            onRetake={(k) => remove(k as number)}
+            onRetry={(k) => shotsRef.current.find((s) => s.key === k)?.handle.retry()}
+          />
+          {shots.some((s) => s.handle.snapshot().value?.vision) && (
             <ul aria-label={txt(d?.sawTitle, 'What the check saw')} style={{ margin: 0, paddingLeft: 18, color: t.fg, fontFamily: t.fontBody, fontSize: 13 }}>
               {shots.map((s, i) => {
-                const seen = [visionSeenText(s.vision, d), visionBlurredText(s.vision, d)].filter(Boolean).join(' ');
+                const v = s.handle.snapshot().value?.vision;
+                const seen = [visionSeenText(v, d), visionBlurredText(v, d)].filter(Boolean).join(' ');
                 return seen ? <li key={s.key}>{txt(d?.photoAlt, 'Photo {n}').replace('{n}', String(i + 1))}: {seen}</li> : null;
               })}
             </ul>
@@ -380,7 +424,7 @@ export function DoorSurface({ color, busy, api, notice, onUpload, onSubmit, medi
               </button>
             );
           })()}
-          <SecondaryButton disabled={held || !ready} onClick={() => void finish()}>{txt(d?.usePhotos, 'Use these photos')}</SecondaryButton>
+          <SecondaryButton disabled={held || !ready} loading={finishing} onClick={() => void finish()}>{finishing ? uploadText(copy?.upload, 'waiting') : txt(d?.usePhotos, 'Use these photos')}</SecondaryButton>
           {stuck && <SecondaryButton disabled={held} onClick={() => skip('unavailable')}>{txt(d?.skip, 'Continue without photos')}</SecondaryButton>}
         </>
       )}

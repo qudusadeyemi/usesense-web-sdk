@@ -7,6 +7,7 @@
 // Everything is optional; an omitted key keeps the built-in hosted-page copy.
 
 import { mergeCaptureCopy, type CaptureCopy } from '../capture/capture-copy';
+import type { UploadCopy } from '../upload/copy';
 
 export interface FlowCopy {
   /** Optional welcome/intro shown before the first step (when set). */
@@ -182,6 +183,8 @@ export interface FlowCopy {
     uploadTitle?: string; uploadBody?: string;
     scanTitle?: string; scanBody?: string;
     confirmTitle?: string; confirmBody?: string;
+    /** The in-flow retake title after the server refused a document. Default "We couldn't use that document". */
+    retakeTitle?: string;
   };
 
   /** Form + ID-number surfaces. */
@@ -222,6 +225,14 @@ export interface FlowCopy {
    * `{app}` and `{side}` placeholders. Blank keeps the shipped default.
    */
   capture?: CaptureCopy;
+
+  /**
+   * Every upload (UPLOAD-v1): the stage lines, the slow and offline lines,
+   * Try again, Retake and the tray's summary. Same keys on iOS and Android.
+   * Defaults in UPLOAD_COPY_DEFAULTS. `{item}`, `{n}`, `{sent}`, `{total}`
+   * placeholders.
+   */
+  upload?: UploadCopy;
 }
 
 /**
@@ -267,6 +278,7 @@ export function mergeCopy(high: FlowCopy | undefined, low: FlowCopy | undefined)
     privacy: mergeGroup(high.privacy, low.privacy),
     help: mergeGroup(high.help, low.help),
     capture: mergeCaptureCopy(high.capture, low.capture),
+    upload: mergeGroup(high.upload as Record<string, string | undefined> | undefined, low.upload as Record<string, string | undefined> | undefined) as UploadCopy,
   };
 }
 

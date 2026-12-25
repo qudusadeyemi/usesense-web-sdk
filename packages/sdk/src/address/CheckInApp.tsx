@@ -43,6 +43,7 @@ import type { DisputeResult } from './dispute';
 import { CopyCtx, PrimaryButton, ResultFocus, SecondaryButton, Spinner, ThemeCtx, primerTokens } from '../flows/ui';
 import { IllustratedResult, checkInOutcomeArt, type AddressIllustrationName } from './illustrations/AddressIllustration';
 import { apiV1Base } from '../utils/api-base';
+import { useUploadEvents, type UploadEvent } from '../upload/events';
 
 /** Options for `AddressCheck.open`. */
 export interface AddressCheckOptions {
@@ -67,6 +68,8 @@ export interface AddressCheckOptions {
   logoUrl?: string;
   /** Fired when the person cancels. */
   onCancel?: () => void;
+  /** Every upload (a proof of address, the selfie), as `onUploadEvent` on `flows.run`. */
+  onUploadEvent?: (event: UploadEvent) => void;
   /**
    * For a reviewer's request (`a=requested_step`) or a dispute update
    * (`a=open_result`), whose link does not say what is asked: the step your
@@ -134,6 +137,7 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
 }) {
   const theme = useFlowTheme(options.appearance);
   useEffect(() => { injectBrandFonts(options.appearance); }, [options.appearance?.typography?.fontCss]);
+  useUploadEvents(options.onUploadEvent);
   const copy = mergeCopy(options.copy, undefined);
   const c = copy?.checkIn;
   const clientRef = useRef<AddressTokenClient>(client ?? createAddressTokenClient({ apiBaseUrl: options.apiBaseUrl }));
@@ -527,7 +531,7 @@ export function CheckInApp({ options, onResult, onError, client, promptLink }: {
     body = (
       <ClaimDocumentSurface
         color={theme.primary}
-        onUpload={(u) => clientRef.current.uploadDocument(token, u)}
+        onUpload={(u, attempt) => clientRef.current.uploadDocument(token, u, attempt)}
         onDone={(messageKey) => onResult({ received: true, messageKey, kind: 'answer' })}
       />
     );
