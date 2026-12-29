@@ -11,7 +11,6 @@
  */
 
 import { run } from './run';
-
 export const flows = { run } as const;
 
 export { FlowRunner } from './FlowRunner';
@@ -26,10 +25,17 @@ export {
   collectDeviceBinding, deviceBindingFrom, waitForForeground, deviceSignalsNeedsReload,
   DEVICE_SIGNALS_CAPABILITY, FLOW_RUNNER_CAPABILITIES,
 } from './device-signals';
+// The extension point optional entry points (such as `@usesense/web-sdk/address`)
+// register into, and the capabilities a run declares with them.
+export { runnerCapabilities } from './extension';
+export type {
+  FlowRunnerExtension, FlowRunExtension, FlowRunHost, FlowRenderContext, FlowExtensionScreen, FlowEndAction,
+} from './extension';
 export type { DeviceBinding, ForegroundEnv } from './device-signals';
 export type {
   CameraFacing,
   CaptureHints,
+  CaptureRung,
   FlowErrorCode,
   FlowOutcome,
   FlowRunResult,
@@ -45,7 +51,11 @@ export type {
   InfoSecondaryCta,
   IdTypeOption,
   PendingAction,
+  DocumentRetake,
   RunFlowOptions,
+  SubjectAddress,
+  VisitBand,
+  VisitConfig,
 } from './types';
 export type {
   FlowTheme, ThemePreference,

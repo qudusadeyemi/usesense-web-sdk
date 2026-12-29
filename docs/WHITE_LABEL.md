@@ -92,6 +92,8 @@ Notes:
   face?:    { title, body, start },
   document?:{ selectTitle, selectBody, primerTitle, primerBody, uploadTitle, uploadBody, scanTitle, scanBody, confirmTitle, confirmBody },
   form?:    { title },
+  location?:{ title, subtitle, allow, skip, retry, acquiring, found, foundAccuracy, denied, timeout, unavailable, unsupported, insecure, blocked,
+              frontageLabel, frontageHint, frontageUploading, frontageDone, frontageFailed },
   idNumber?:{ title, body },
   result?:  { successTitle, successBody, reviewTitle, reviewBody, notVerifiedTitle, notVerifiedBody, cancelledTitle },
   errors?:  { generic, providerUnavailable, documentUnreadable },
@@ -102,6 +104,16 @@ Notes:
 
 A blank or omitted value always falls back to the built-in default, so you can
 override just the strings you care about.
+
+`location` is the location step's screen. `title` and `subtitle` explain the
+request before the browser asks, `allow` and `skip` are its two buttons, and
+the rest is the status line for each state. `{accuracy}` in `foundAccuracy`
+is the accuracy achieved, in whole metres. `blocked` is shown when the page
+that embeds the runner forbids geolocation. The `frontage` keys are the photo
+of the building, shown only when the step asks for one: `frontageLabel` is its
+button, `frontageHint` the line under it, and `frontageUploading`,
+`frontageDone` and `frontageFailed` its status line. The screen takes its
+colours from `appearance` like every other Flow screen.
 
 ---
 

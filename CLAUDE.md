@@ -27,6 +27,11 @@ Monorepo with three packages:
   Events via `on('complete' | 'error' | 'phaseChange', handler)`.
 - VerificationCaptureEngine -- React component for the capture UI.
 - DocumentCapture, runFlow / FlowRunner -- document and Flow entry points.
+- `@usesense/web-sdk/address` (src/address) -- the address check (Human at
+  Address): `AddressCheck.register()` / `registerAddress()` adds the address
+  kinds to the Flow runner through its extension point
+  (src/flows/extension.ts); `AddressCheck.open()` runs a prompt link. Keep
+  address code out of src/flows: the core bundle must not contain it.
 - All types are exported from the package root
 - SDK has zero runtime dependencies (peer deps: react, react-dom)
 

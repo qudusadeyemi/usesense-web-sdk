@@ -73,8 +73,10 @@ export function PrimerFrame({ tokens: t, brandName, logoUrl, onCancel, cancelLab
 }
 
 /** Title, body and the start button, centred. */
-export function FacePrimerBody({ tokens: t, busy = false, title, body, start, onStart }: {
+export function FacePrimerBody({ tokens: t, busy = false, title, body, start, illustration, onStart }: {
   tokens: PrimerTokens;
+  /** Page art above the title (decorative). */
+  illustration?: React.ReactNode;
   busy?: boolean;
   title?: string;
   body?: string;
@@ -83,7 +85,8 @@ export function FacePrimerBody({ tokens: t, busy = false, title, body, start, on
 }) {
   const outline = t.buttonStyle === 'outline';
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, maxWidth: 380, textAlign: 'center' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, maxWidth: 380, textAlign: 'center', ...(illustration ? { width: '100%' } : {}) }}>
+      {illustration}
       <h1 style={{ fontSize: 24, fontWeight: 700, margin: 0, color: t.fg, fontFamily: t.fontDisplay, letterSpacing: '-0.01em' }}>
         {title ?? FACE_PRIMER_COPY.title}
       </h1>

@@ -5,7 +5,215 @@ All notable changes to the UseSense Web SDK will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [4.18.0] - 2026-12-29
+
+### Added
+
+- **The address check is its own entry point, `@usesense/web-sdk/address`.**
+  Everything for Human at Address (the address, location, check-in, door and
+  visit kinds, "This is wrong", the prompt-link screens and their consent
+  screens) lives there, so an app that does not verify addresses never
+  downloads it: the core bundle is about 12% smaller (minified and gzipped)
+  than with the address code inside. Register it once before a Flow runs:
+  `import { AddressCheck } from '@usesense/web-sdk/address';
+  AddressCheck.register();` (or `registerAddress()`). Registered, the runner
+  announces `location_v1`, `address_capture_v1`, `agent_visit_v1` and, where
+  the camera can open, `check_in_v1` and `door_photo_v1`; without it, only
+  `device_signals_v1`, and the server sends a plain form for the address. The
+  check-in from a link is `AddressCheck.open()` (named as on iOS and
+  Android), with `AddressCheckOptions` and `AddressCheckResult`. The capability
+  constants and the address types are exported from the address entry. The
+  core exports the runner's extension point types (`FlowRunnerExtension`,
+  `FlowRunHost`) and `runnerCapabilities()`.
+
+- **Address vision check on door and frontage photos.** Upload answers'
+  `vision` object is read (`VisionResult`). A photo refused because it could
+  not be checked (422 `not_checked:frontage_blur`) or was taken indoors
+  (422 `interior_image`) is said in words and taken again; nothing was
+  stored. The check being down (503 `vision_unavailable`) asks the person to
+  try again shortly and never fails the step. Door outcome `retake` brings
+  the step back with the shop front reason (DR-19). Each photo lists what
+  the check saw (DR-16), and says faces and number plates were blurred only
+  when `vision.blurred` is true.
+- **Agent visit screens (`agent_visit_v1`, Human at Address 12.2; not
+  `visit_v1`, which stays the Phase 2 visit-monitoring capability).** The runner
+  renders the `visit` capture kind: when the person is usually at the address
+  (the offered working days and a band, a phone number only when the run has
+  none, optional directions), what to expect, then "Book the visit", which
+  records the `address.agent_visit` consent on the run's consent route before
+  the answer. "Another way" under customer choice, and the rebooking screen
+  after a visit that could not be completed. While the run waits on the
+  visit, the booked screen replaces the generic waiting screen. `agent_visit_v1` is
+  announced on every page (`VISIT_CAPABILITY`): the screens need no camera.
+- **"This is wrong" (15.5).** The end screen of a run where an address step
+  went to review or was not accepted offers "This is wrong": the five
+  explanations and an optional statement, sent on the run's token. The
+  outcome uses the contract's words (sent, already open, limit reached).
+- **Claim links in `AddressCheck.open`.** A claim's prompt link (an address
+  token) now works in a browser: a monitoring refresh opens the refresh
+  window and runs the check-in on it; a reviewer's or a dispute's check-in
+  opens the claim's check-in window; the move question posts its answer, and
+  "I've moved" re-enters the address on the address capture screen
+  (recapture) and runs what comes next; a dispute update can be disputed
+  again. New option `step` names the step for a link whose action does not
+  say. `AddressCheckResult.kind` is set when the link was not a check-in. The
+  web never takes a passive window.
+- **What was asked, followed directly.** A reviewer's request or a dispute
+  link now opens the step it asks for, from `requested.kind` in the exchange
+  answer (else `k=` in the link): a check-in, re-entering the address, a
+  proof-of-address upload (multipart, original bytes, with the
+  `address.document` consent), or the "Which is right?" bill-and-home
+  answer. A request that is no longer open says nothing more is needed.
+- **Agent visits from a link.** An open `agent_visit` request shows the
+  visit screens and books on the claim (`POST /v1/address/claims/{id}/visits`)
+  with the `address.agent_visit` consent and one `Idempotency-Key` per
+  answer, so a retried answer books once. A request that already has a
+  visit, or a visit prompt (`v=`), opens the booked screen from the claim's
+  current visit, with Change (only while `can_change`) or cancel on the
+  claim's routes. 409 `visit_not_requested` says nothing more is needed.
+- `FlowError.field`: the field a 400 names, when the server names one.
+- **Change or cancel a booked visit** from the booked screen, on the run's
+  route (or the claim's from a link). Changing stops once the provider has
+  the visit (409 `visit_already_booked`); cancelling stays on offer.
+- Recapture reads country profiles and regions under the old claim with the
+  address token, and sends the `address.claim` consent with the new address.
+
+### Changed
+
+- A proof-of-address PDF is uploaded as the original file
+  (`mimeType: application/pdf`) instead of its first page as a JPEG, so the
+  server can check the file's own history. Identity document PDFs are still
+  rendered to a JPEG.
+- A claim prompt link that does not say what it wants now shows a choice of
+  the steps the web can do, instead of "This link is not for a check-in".
+
+- **Location step in Flows.** The runner renders the `location` capture kind:
+  one foreground location reading, for the "here now" check. It declares the
+  new `location_v1` capability (`LOCATION_CAPABILITY`, announced with
+  the address entry) in `client.capabilities` and in `?caps=`, so
+  the server sends the step only to SDKs that can show it. `?caps=` now
+  carries every capability, comma-separated (it was `device_signals_v1`
+  alone).
+- The screen explains the request before the browser asks, and reads the
+  location only after the person presses "Share my location", even when the
+  permission is already granted. It then keeps the most accurate fix from up
+  to 10 seconds of `watchPosition`, counted from the first reading, so time
+  spent on the browser's prompt does not shorten the sample. A fix in hand can
+  still be left behind with "Continue without location". A refused
+  permission, a timeout, an unanswered prompt, an unavailable position, a
+  browser without geolocation, a page that is not https and an embedding page
+  that forbids geolocation each get their own message, and every one still
+  continues without coordinates: the step never fails a run.
+- **Frontage photo.** When the step sets `requireFrontagePhoto`, the screen
+  offers "Add a photo of the building". The photo is downscaled in the
+  browser (1600 px on the long edge, JPEG), uploaded through the document
+  endpoint as `documentType: "frontage"`, and its id is submitted as
+  `frontage_document_id`. A failed upload never fails the step, and the
+  person is asked for the photo once and can then continue without it.
+- `FlowCopy.location` for the screen's wording, and the `CaptureRung` type.
+- Form fields mark an invalid value with `aria-invalid`, point it at its
+  message with `aria-describedby`, and announce the message.
+
+- **Address capture step** (`address` kind, capability `address_capture_v1`,
+  exported as `ADDRESS_CAPABILITY` and part of `FLOW_RUNNER_CAPABILITIES`).
+  Typed entry: kind of place, country, a searchable picker per region level
+  fed by the run's `address/profiles` and `address/regions` routes, the
+  typed fields with sanity hints that never block, a shop's opening hours,
+  and "Are you at this address now?" (default no), which hands over to the
+  location step. The confirm screen records the `address.claim` consent.
+  Map search is not built yet.
+- **Check-in step** (`check_in` kind, `check_in_v1`, exported as
+  `CHECK_IN_CAPABILITY`): a location burst, then the selfie through the
+  existing face capture, submitted as exactly `{burst, session_id}`, the
+  burst being `{burst_id, readings}` (sent with `readings: []` when nothing
+  was read; readings older than 60 s at the end of the burst are dropped).
+  The person is told at the start that a browser check-in is reviewed by a
+  person, and the `check_in` result on the advance response is shown next,
+  as received and reviewed, never as passed. `FlowRunView` gains the
+  optional `check_in` and `door` fields.
+- **Door photo step** (`door` kind, `door_photo_v1`, exported as
+  `DOOR_PHOTO_CAPABILITY`): one to three photos from the in-page camera,
+  960 px JPEG, each tied to a location burst, advanced with
+  `{capability: 'photo', photos: [{document_id, captured_at, burst}]}`, or
+  `photos: []` and `camera_error` (`denied` or `unavailable`) when the camera
+  could not open. Honours the step's `min_photos` and `max_photos`.
+- `check_in_v1` and `door_photo_v1` are declared only where the camera can
+  open: https, `getUserMedia`, and a permissions policy that allows
+  `camera`. A cross-origin iframe needs `allow="camera; geolocation"`.
+- **`AddressCheck.open(options)`**: a check-in opened from a prompt link. Reads
+  and removes the one-time exchange code from the page address, swaps it for
+  a token kept in memory only (`POST /v1/address/tokens/exchange` with
+  `{code, binding}`, a random id per page), and runs the check-in under the
+  window's routes. A prompt with no window is refused. New types
+  `AddressCheckOptions` and `AddressCheckResult`. It resolves with
+  `{received, messageKey}` only, never the server's raw result: a browser
+  check-in is reviewed before it counts, so read the outcome on your
+  backend. The code leaves the address bar before anything is drawn, also
+  when `link` is the page's own address; put the parameters in the
+  fragment (`#code=`), which never reaches server logs. The selfie runs in
+  the environment the window's init-session names.
+- The in-run check-in explanation says whose address it is for when the
+  step carries `subject_address` (`{area?, region}`) and `operator_name`:
+  "Checking in for your address in Ikeja, Lagos, for XYZ Bank." A missing
+  part is left out. `AddressCheck.open` shows the same line, read from the
+  token exchange answer, so opening a link starts no face session (the
+  session is started at "Continue to selfie", as before). The init-session
+  answer's copy of the fields is used only when the exchange did not send
+  them. `InitSessionResponse` gains the optional `subject_address` and
+  `operator_name`. New exported type `SubjectAddress`; the `check_in`
+  member of `PendingAction` gains the optional `subject_address`,
+  `operator_name`, `checkInConfig.attestation_nonce` and
+  `checkInConfig.attestation_nonce_expires_at`. A browser cannot attest: the
+  web ignores the nonce and never sends `attestation`, so a web check-in is
+  tier `none` and is reviewed, as the screens already say.
+- Check-in and door bursts send `lat` and `lng` rounded to 6 decimals and
+  `accuracy_m` to 1, the precision every client sends (contract,
+  "Attestation"). The web still sends no attestation.
+- Prompt links are on each organisation's own scheme
+  (`<deep_link_scheme>://prompt?...`); the shared `usesense-address`
+  scheme is gone. `AddressCheck.open` reads the parameters whatever the scheme
+  and exchanges with `{code, binding}`, never `scheme` (native only).
+- A check-in refused with 403 `consent_required`, 422 `session_invalid` or
+  409 `session_used` records nothing: in a run and from a link the person
+  is taken back to the start of the check-in, which records the consent
+  again and starts a new face session. From a link, 429 `rate_limited`
+  (six sessions per window per day) says to try again tomorrow.
+  `FlowCopy.checkIn` gains `forPlaceAndOperator`, `forPlace`, `forOperator`
+  and `rateLimited`.
+- A check-in or door submit the server refuses (422 with no field errors,
+  `bad_burst`, `session_required`, any 409 or 410) stays on its step with a
+  message, after a re-read of the run, instead of ending the run; the door
+  screen goes back to the live camera. `FlowError` gains an optional
+  `status` (the HTTP status), and `InitSessionResponse` an optional
+  `environment`.
+- The door step says the location is read with each photo, asks for the
+  location after its explanation and before the camera, closes each
+  photo's location burst within 10 s of its shutter, and offers "Continue
+  without photos" (sent as `photos: []`, `camera_error: "unavailable"`) when
+  uploads keep failing.
+- Each new step asks for consent on its own screen before any browser
+  prompt and links to "What's collected and how to stop".
+- `FlowCopy.address`, `FlowCopy.checkIn`, `FlowCopy.door` and
+  `FlowCopy.consent` for the new screens' wording, and
+  `FlowCopy.errors.stepRefused` for a refused check-in or door submit.
+- `FlowsClient.initSession` takes an optional third argument, `purpose`
+  (`'check_in'`), sent as `purpose` on init-session.
+
+### Changed
+
+- **The exported `PendingAction` union gains members**, the `location`,
+  `address`, `check_in` and `door` captures. This is source-breaking for
+  code that switches over `PendingAction` exhaustively with a `never` check:
+  add a case for each new `capture` value. Nothing changes at runtime.
+- With the address entry registered, `?caps=` and `client.capabilities`
+  also carry `address_capture_v1`,
+  and `check_in_v1` and `door_photo_v1` where the camera can open.
+
+### Notes
+
+- Geolocation needs https, and a cross-origin iframe that embeds the runner
+  needs `allow="geolocation"`.
+- The web sends `attested: false` on every reading.
 
 ## [4.17.0] - 2026-11-21
 
@@ -745,7 +953,7 @@ capture-source evidence.
 
 ---
 
-## [Unreleased]
+## [4.18.0] - 2026-12-29
 
 ### Planned Features
 - 🔄 Automatic retry with exponential backoff

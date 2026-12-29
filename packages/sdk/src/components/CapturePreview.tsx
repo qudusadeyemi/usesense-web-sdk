@@ -10,7 +10,7 @@ import { getEngineStyles } from './styles';
 import { captureThemeVars } from '../capture/capture-theme';
 import { CaptureCanvas, captureOval } from '../capture/contour-scan';
 import { primerCopy, extraCheckSentence, type EndScreen } from '../capture/extra-check';
-import { BottomSheet, CaptureBrandContext, CaptureLoader, ChallengeOverlay, EndPage, IconBadge, BrandHeader, LeaveDialog, PoweredBySense, StoryPage } from './ExtraCheck';
+import { BottomSheet, CaptureArt, CaptureBrandContext, CaptureLoader, ChallengeOverlay, EndPage, BrandHeader, LeaveDialog, PoweredBySense, StoryPage } from './ExtraCheck';
 import { resolveEngineBrand, usePrefersDark, injectCaptureFontCss } from './capture-brand';
 import { USESENSE_FONTS_URL } from './styles';
 import type { FlowAppearance } from '../flows/theme';
@@ -122,7 +122,7 @@ export function CapturePreview(props: CapturePreviewProps) {
 
   const primer = (two: boolean) => {
     const c = primerCopy(two ? 'head_turn' : 'none', strings);
-    return <StoryPage testId={two ? 'primer_two' : 'primer'} icon="face" tone="info" title={c.title} body={c.body} tips={c.tips} primary={c.start} onPrimary={noop} secondary={strings.t('primer', 'cancel')} onSecondary={noop} />;
+    return <StoryPage testId={two ? 'primer_two' : 'primer'} art={two ? 'what_to_expect' : 'face_intro'} icon="face" tone="info" title={c.title} body={c.body} tips={c.tips} primary={c.start} onPrimary={noop} secondary={strings.t('primer', 'cancel')} onSecondary={noop} />;
   };
 
   const rootClass = [
@@ -148,12 +148,13 @@ export function CapturePreview(props: CapturePreviewProps) {
             <BrandHeader />
             {s === 'loading' ? (
               <>
-                <CaptureLoader />
+                <CaptureArt name="getting_ready" />
                 <div className="usesense-xc-loading-title">{strings.t('primer', 'gettingReady')}</div>
+                <CaptureLoader />
               </>
             ) : (
               <>
-                <IconBadge icon="camera" tone="info" size={72} />
+                <CaptureArt name="camera_access" />
                 <div className="usesense-xc-loading-title">{strings.t('primer', 'cameraTitle')}</div>
                 <div className="usesense-xc-loading-body">{strings.t('primer', 'cameraBody')}</div>
               </>
@@ -190,10 +191,10 @@ export function CapturePreview(props: CapturePreviewProps) {
           </div>
         )}
         {s === 'extra_check_sheet' && (
-          <BottomSheet icon="turn" tone="extra" title={strings.t('extraCheck', 'sheetTitle')} body={extraCheckSentence('head_turn', [{ direction: 'left' }, { direction: 'right' }], strings)} primary={strings.t('extraCheck', 'continue')} onPrimary={noop} />
+          <BottomSheet icon="turn" art="head_turn" tone="extra" title={strings.t('extraCheck', 'sheetTitle')} body={extraCheckSentence('head_turn', [{ direction: 'left' }, { direction: 'right' }], strings)} primary={strings.t('extraCheck', 'continue')} onPrimary={noop} />
         )}
         {s === 'upload_failed' && (
-          <BottomSheet icon="upload" tone="warning" title={strings.t('upload', 'failedTitle')} body={strings.t('upload', 'failedBody')} primary={strings.t('upload', 'retry')} onPrimary={noop} />
+          <BottomSheet icon="upload" art="try_again" tone="warning" title={strings.t('upload', 'failedTitle')} body={strings.t('upload', 'failedBody')} primary={strings.t('upload', 'retry')} onPrimary={noop} />
         )}
         {s === 'upload' && (
           <div className="usesense-upload-sheet">

@@ -11,7 +11,15 @@
 
 export const DEVICE_SIGNALS_CAPABILITY = 'device_signals_v1';
 
-/** Capabilities the flow runner declares to the SDK Runner endpoints. */
+/**
+ * Capabilities the core flow runner declares to the SDK Runner endpoints, in
+ * `client.capabilities` on every POST and comma-separated in `?caps=` on
+ * load. The server sends a capture kind only to a client that declared it.
+ *
+ * A registered runner extension adds its own (extension.ts): the address
+ * entry (`@usesense/web-sdk/address`) adds the Human at Address kinds. The
+ * full list a run sends is `runnerCapabilities()` in extension.ts.
+ */
 export const FLOW_RUNNER_CAPABILITIES: string[] = [DEVICE_SIGNALS_CAPABILITY];
 
 /**

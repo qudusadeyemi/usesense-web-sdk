@@ -12,45 +12,53 @@
  * Presentation is driven by a warm-neutral theme (theme.ts) that mirrors the
  * hosted page's design tokens and supports light + dark. Every presentational
  * component reads the active FlowTheme from context.
+ *
+ * Optional capture kinds (the Human at Address kinds of
+ * `@usesense/web-sdk/address`) are rendered by registered runner extensions
+ * (extension.ts), asked before the core surfaces.
  */
 
-import { FacePrimerBody, PrimerFrame, FACE_PRIMER_COPY, type PrimerTokens } from '../components/FacePrimer';
+import { FacePrimerBody, PrimerFrame, FACE_PRIMER_COPY } from '../components/FacePrimer';
 import { collectCaptureSourceEvidence, type CaptureSourceEvidence } from '../capture/capture-source';
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { VerificationCaptureEngine } from '../components/VerificationCaptureEngine';
 import type { CaptureSessionData } from '../types';
 import { createFlowsClient } from './client';
 import { collectDeviceBinding, deviceSignalsNeedsReload, waitForForeground } from './device-signals';
 import { collectWebIntegritySignals } from '../capture/web-integrity';
-import { FlowError, type CameraFacing, type CaptureHints, type FlowRunResult, type FlowRunView, type FormField, type IdTypeOption, type InfoAction, type InfoBulletIcon, type PendingAction, type RunFlowOptions } from './types';
+import { FlowError, type CameraFacing, type CaptureHints, type DocumentRetake, type FlowRunResult, type FlowRunView, type FormField, type IdTypeOption, type InfoAction, type InfoBulletIcon, type PendingAction, type RunFlowOptions } from './types';
 import { assessDocumentFrame, DEFAULT_DOCUMENT_THRESHOLDS, guidanceFor, isCaptureReady } from './capture-quality';
-import { isPdf, pdfFirstPageToJpegBase64 } from './pdf';
-import { injectBrandFonts, LIGHT_THEME, mergeAppearance, useFlowTheme, type FlowAppearance, type FlowTheme } from './theme';
+import { documentUploadSpec, type DocumentSource } from './document-upload';
+import { isPdf } from './pdf';
+import { sharedUploadQueue, type UploadHandle } from '../upload/queue';
+import type { UploadDocumentResponse } from './client';
+import { UploadInlineCard, useUploadSnapshot } from '../upload/ui';
+import { useUploadEvents } from '../upload/events';
+import { injectBrandFonts, mergeAppearance, useFlowTheme, type FlowAppearance } from './theme';
 import { mergeCopy, txt, type FlowCopy } from './copy';
 import { codeFirstBranding } from './run-branding';
 import { endScreenCopy, endScreenKind, isSettled, resultFor, unsupportedStepCopy } from './run-state';
 import { apiV1Base } from '../utils/api-base';
+import { FlowArt, FlowResultArt, type UseSenseIllustrationName } from '../ui/illustration/Illustration';
+import { flowRunnerExtensions, type FlowEndAction, type FlowExtensionScreen, type FlowRenderContext, type FlowRunExtension, type FlowRunHost } from './extension';
+import {
+  Centered, CopyCtx, FieldRow, primerTokens, PrimaryButton, SecondaryButton, Spinner, ThemeCtx, humanise, normaliseField, useCopy, useTheme, validateFieldValue,
+} from './ui';
 
-// Active theme, provided once at the top of the runner and read by every
-// presentational component via useTheme(). Defaults to LIGHT_THEME so any
-// component rendered outside the provider (defensive) still has tokens.
-const ThemeCtx = createContext<FlowTheme>(LIGHT_THEME);
-function useTheme(): FlowTheme {
-  return useContext(ThemeCtx);
-}
-
-// Active white-label copy, resolved once at the top of the runner (SDK-init
-// copy over server branding copy) and read by every surface via useCopy().
-// Defaults to undefined so each txt() call falls back to its built-in default.
-const CopyCtx = createContext<FlowCopy | undefined>(undefined);
-function useCopy(): FlowCopy | undefined {
-  return useContext(CopyCtx);
-}
 
 export interface FlowRunnerProps {
   options: RunFlowOptions;
   onResult: (result: FlowRunResult) => void;
   onError: (error: FlowError) => void;
+}
+
+/** The first non-null answer of the run extensions. */
+function firstOf<T>(runs: FlowRunExtension[], pick: (r: FlowRunExtension) => T | null | undefined): T | null {
+  for (const r of runs) {
+    const v = pick(r);
+    if (v !== null && v !== undefined) return v;
+  }
+  return null;
 }
 
 export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
@@ -66,6 +74,11 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
   // Per-field server validation errors from the last advance(). Cleared on the
   // next success so a recovered form does not show stale highlights.
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  // Bumped by an extension that changed its own state (FlowRunHost.rerender).
+  const [, setTick] = useState(0);
+  // The view as of the last render, for the advance callback.
+  const viewRef = useRef<FlowRunView | null>(null);
+  viewRef.current = view;
 
   // Resolve the active theme from the merged appearance: the developer's SDK-init
   // `appearance` over the operator's dashboard appearance (branding) over the
@@ -79,6 +92,8 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
     mergeAppearance(view?.branding?.appearance ?? undefined, legacyColor),
   );
   const theme = useFlowTheme(appearance);
+  // UPLOAD-v1 events of this run's uploads, to the integrator.
+  useUploadEvents(options.onUploadEvent);
   // Inject from the MERGED appearance (not just SDK-init) so an operator's
   // dashboard fontCss — which arrives with the run — is loaded too.
   useEffect(() => { injectBrandFonts(appearance); }, [appearance?.typography?.fontCss]);
@@ -97,15 +112,43 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
     onError(err instanceof FlowError ? err : new FlowError('unknown', err instanceof Error ? err.message : txt(copyRef.current?.errors?.generic, 'Unknown error')));
   }, [onError]);
 
+  // The registered extensions' side of this run, created once with a host
+  // that always reaches the latest callbacks.
+  const extRunsRef = useRef<FlowRunExtension[] | null>(null);
+  const hostImplRef = useRef<{ advance: FlowRunHost['advance']; fail: FlowRunHost['fail']; startFace: FlowRunHost['startFace'] } | null>(null);
+  if (!extRunsRef.current) {
+    const host: FlowRunHost = {
+      options,
+      client: clientRef.current,
+      advance: (inputs) => hostImplRef.current!.advance(inputs),
+      cancelRun: () => { void clientRef.current.cancel().then(setView).catch((e) => hostImplRef.current!.fail(e)); },
+      setView: (v) => setView(v),
+      fail: (e) => hostImplRef.current!.fail(e),
+      finish: (v) => onResult(resultFor(v)),
+      startFace: (toolId, purpose) => hostImplRef.current!.startFace(toolId, purpose),
+      rerender: () => setTick((n) => n + 1),
+      copy: () => copyRef.current,
+    };
+    extRunsRef.current = flowRunnerExtensions().map((ext) => ext.createRun(host));
+  }
+  const extRuns = extRunsRef.current;
+
   const advance = useCallback(async (inputs: Record<string, unknown> = {}) => {
     setBusyMessage(txt(copyRef.current?.loading?.verifying, 'Verifying'));
     setBusySubtitle('This only takes a moment.');
     setBusy(true);
     try {
       const next = await clientRef.current.advance(inputs);
+      for (const r of extRuns) r.onAdvanced?.(next);
       setView(next);
       setFieldErrors({});
     } catch (e) {
+      // An extension may own the failure of its own step (a refused check-in
+      // is shown on the step after a re-read, not as the run's end).
+      const pending = viewRef.current?.flowRun.pendingAction;
+      for (const r of extRuns) {
+        if (r.onAdvanceError && await r.onAdvanceError(e, pending)) return;
+      }
       // Server form validation: surface per-field errors inline instead of
       // terminating the run via onError. Other FlowErrors propagate.
       if (e instanceof FlowError && e.code === 'invalid_input' && e.details?.errors) {
@@ -118,7 +161,32 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
     } finally {
       setBusy(false);
     }
-  }, [fail]);
+  }, [fail, extRuns]);
+
+  // Start a face capture: init-session, then the engine. `purpose` is an
+  // extension's (the address entry's check-in sends `check_in`).
+  const startFace = useCallback(async (toolId?: string, purpose?: string) => {
+    setBusy(true);
+    try {
+      // Same-device proof for a Device Trust check earlier in the run (never blocks).
+      const deviceBinding = await collectDeviceBinding(collectWebIntegritySignals);
+      const s = purpose
+        ? await clientRef.current.initSession(toolId, deviceBinding, purpose)
+        : await clientRef.current.initSession(toolId, deviceBinding);
+      setCaptureSession({
+        session_id: s.session_id, session_token: s.session_token, nonce: s.nonce,
+        policy: s.policy as CaptureSessionData['policy'],
+        upload: s.upload as CaptureSessionData['upload'],
+        geometric_coherence: (s.geometric_coherence as CaptureSessionData['geometric_coherence']) ?? null,
+        // Passed through as sent; the capture engine decodes it.
+        evidence: (s.evidence as CaptureSessionData['evidence']) ?? null,
+      });
+    } catch (e) {
+      for (const r of extRuns) r.onFaceEnded?.();
+      fail(e);
+    } finally { setBusy(false); }
+  }, [fail, extRuns]);
+  hostImplRef.current = { advance, fail, startFace: (toolId, purpose) => void startFace(toolId, purpose) };
 
   // Initial state load + auto-start if the run was just created.
   useEffect(() => {
@@ -183,8 +251,10 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
         captureSession={captureSession}
         options={options}
         fieldErrors={fieldErrors}
+        extRuns={extRuns}
         clientRef={clientRef}
         advance={advance}
+        startFace={startFace}
         fail={fail}
         setView={setView}
         setBusy={setBusy}
@@ -202,8 +272,8 @@ export function FlowRunner({ options, onResult, onError }: FlowRunnerProps) {
 // the early returns). Pure presentation + the existing handler wiring; no
 // control-flow changes from the original FlowRunner.
 function RunnerBody({
-  view, busy, busyMessage, busySubtitle, captureSession, options, fieldErrors,
-  clientRef, advance, fail, setView, setBusy, setBusyMessage, setBusySubtitle, setCaptureSession, onResult,
+  view, busy, busyMessage, busySubtitle, captureSession, options, fieldErrors, extRuns,
+  clientRef, advance, startFace, fail, setView, setCaptureSession, onResult,
 }: {
   view: FlowRunView | null;
   busy: boolean;
@@ -212,8 +282,10 @@ function RunnerBody({
   captureSession: CaptureSessionData | null;
   options: RunFlowOptions;
   fieldErrors: Record<string, string>;
+  extRuns: FlowRunExtension[];
   clientRef: React.MutableRefObject<ReturnType<typeof createFlowsClient>>;
   advance: (inputs?: Record<string, unknown>) => Promise<void>;
+  startFace: (toolId?: string, purpose?: string) => Promise<void>;
   fail: (err: unknown) => void;
   setView: React.Dispatch<React.SetStateAction<FlowRunView | null>>;
   setBusy: React.Dispatch<React.SetStateAction<boolean>>;
@@ -229,13 +301,28 @@ function RunnerBody({
   // Code first (BRAND-v1): the developer's logo and name over the dashboard's.
   const brand = codeFirstBranding(view.branding, options);
   const primary = t.primary;
+  // A draft belongs to the step it was entered on, and to no other.
+  const stepKey = view.flowRun.cursorStepId ?? '';
+  const ctx: FlowRenderContext = {
+    view, stepKey, primary, busy, fieldErrors, copy, operatorName: brand?.display_name,
+    onUnsupported: () => fail(new FlowError('unsupported_action', `Unsupported pendingAction.kind: ${view.flowRun.pendingAction?.kind}`)),
+  };
+  const framed = (screen: FlowExtensionScreen) => <Frame brand={brand} onCancel={screen.onCancel}>{screen.body}</Frame>;
+
+  // An extension's screen that comes first (the address entry shows a
+  // check-in's result here before whatever comes next).
+  const interstitial = firstOf(extRuns, (r) => r.renderInterstitial?.(ctx));
+  if (interstitial) return framed(interstitial);
 
   // A settled run (terminal, or held for review) shows its end screen, and
   // the result goes back when the person taps Done, as on iOS and Android.
   // It used to go back the moment the run settled, which unmounted the
   // runner before "Under review" or "You're verified" could be seen.
   if (isSettled(view)) {
-    return <TerminalScreen view={view} brand={brand} primary={primary} onDone={() => onResult(resultFor(view))} />;
+    const settled = firstOf(extRuns, (r) => r.renderSettled?.(ctx));
+    if (settled) return framed(settled);
+    const extra = firstOf(extRuns, (r) => r.endScreenAction?.(ctx));
+    return <TerminalScreen view={view} brand={brand} primary={primary} onDone={() => onResult(resultFor(view))} extraAction={extra ?? undefined} />;
   }
 
   // Face capture: hand off to the existing engine; advance with the produced refs.
@@ -257,15 +344,25 @@ function RunnerBody({
         // (their capture screen reports userCancelled and the runner cancels).
         onCancel={() => {
           setCaptureSession(null);
+          for (const r of extRuns) r.onFaceEnded?.();
           void clientRef.current.cancel().then(setView).catch(fail);
           options.onCancel?.();
         }}
         onComplete={(result) => {
           const identityId = (result as { identity_id?: string }).identity_id;
           setCaptureSession(null);
+          // An extension's face capture (a check-in's selfie) submits its own
+          // body. Every other face capture advances as before.
+          for (const r of extRuns) {
+            if (r.onFaceComplete?.(captureSession.session_id, identityId)) return;
+          }
           void advance({ sessionId: captureSession.session_id, identityId });
         }}
-        onError={(msg) => { setCaptureSession(null); fail(new FlowError('provider_unavailable', msg)); }}
+        onError={(msg) => {
+          setCaptureSession(null);
+          for (const r of extRuns) r.onFaceEnded?.();
+          fail(new FlowError('provider_unavailable', msg));
+        }}
       />
     );
   }
@@ -276,69 +373,34 @@ function RunnerBody({
   if (action.kind === 'capture' && action.capture === 'device') {
     return <LoadingScreen primary={primary} brand={brand} title="Checking your device" subtitle="This only takes a moment." />;
   }
+  // A registered extension renders its own kinds (and may take over a core
+  // one, as the address entry does for the waiting screen of a booked visit).
+  const extSurface = firstOf(extRuns, (r) => r.renderAction?.(action, ctx));
 
   return (
     <Frame brand={brand} onCancel={() => {
       void clientRef.current.cancel().then(setView).catch(fail);
       options.onCancel?.();
     }}>
-      <Surface
+      {extSurface ?? <Surface
         action={action}
         primary={primary}
         busy={busy}
         fieldErrors={fieldErrors}
         onCancel={() => void clientRef.current.cancel().then(setView).catch(fail)}
-        onStartFace={async (toolId) => {
-          setBusy(true);
-          try {
-            // Same-device proof for a Device Trust check earlier in the run (never blocks).
-            const deviceBinding = await collectDeviceBinding(collectWebIntegritySignals);
-            const s = await clientRef.current.initSession(toolId, deviceBinding);
-            setCaptureSession({
-              session_id: s.session_id, session_token: s.session_token, nonce: s.nonce,
-              policy: s.policy as CaptureSessionData['policy'],
-              upload: s.upload as CaptureSessionData['upload'],
-              geometric_coherence: (s.geometric_coherence as CaptureSessionData['geometric_coherence']) ?? null,
-              // Passed through as sent; the capture engine decodes it.
-              evidence: (s.evidence as CaptureSessionData['evidence']) ?? null,
-            });
-          } catch (e) { fail(e); } finally { setBusy(false); }
-        }}
+        onStartFace={(toolId) => void startFace(toolId)}
         onSubmitForm={(values) => void advance(values)}
         onSubmitConsent={() => void advance()}
         documentCaptureSurface={options.mode === 'hosted' ? 'hosted_flow_document_camera' : 'sdk_flow_document_camera'}
-        onUploadDocument={async (data, mimeType, documentType, captureMethod, captureSource) => {
-          setBusyMessage(txt(copy?.loading?.submittingDocument, 'Submitting your document…'));
-          setBusySubtitle(undefined);
-          setBusy(true);
-          try {
-            const r = await clientRef.current.uploadDocument({
-              data, mimeType, side: 'single', documentType, captureMethod,
-              // Camera captures carry the camera's capture-source evidence (G03).
-              ...(captureMethod === 'camera' && captureSource ? { captureSource } : {}),
-            });
-            if (r.status === 'failed') {
-              // 'incomplete' is neither a provider outage nor an unreadable
-              // document: the bytes arrived cut short, so nothing upstream is
-              // wrong and the photo was never the problem. Sending the same
-              // file again is the remedy; a retake is not.
-              const message = r.reason === 'provider'
-                ? txt(copy?.errors?.providerUnavailable, 'Verification is temporarily unavailable.')
-                : r.reason === 'incomplete'
-                ? (r.message ?? txt(copy?.errors?.documentIncomplete,
-                    'That image did not upload completely. Check your connection and send it again.'))
-                : r.reason === 'too_large'
-                ? (r.message ?? txt(copy?.errors?.documentUnreadable, 'That image is too large. Please use a smaller file.'))
-                : txt(copy?.errors?.documentUnreadable, "We couldn't read that document. Please retake it.");
-              fail(new FlowError(r.reason === 'provider' ? 'provider_unavailable' : 'unknown', message));
-              return;
-            }
-            await advance({ document_id: r.document_id });
-          } catch (e) { fail(e); } finally { setBusy(false); }
-        }}
-        onUnsupported={() => fail(new FlowError('unsupported_action', `Unsupported pendingAction.kind: ${action.kind}`))}
+        // The document surface owns its upload (an inline card, retries,
+        // retake): the step advances only once the document is stored, and
+        // a network or server error never ends the run.
+        uploadClient={clientRef.current}
+        onDocumentStored={(documentId) => void advance({ document_id: documentId })}
+        onRunStateChanged={() => void clientRef.current.get().then(setView).catch(fail)}
+        onUnsupported={ctx.onUnsupported}
         onRetry={() => void clientRef.current.get().then(setView).catch(fail)}
-      />
+      />}
     </Frame>
   );
 }
@@ -351,9 +413,14 @@ interface SurfaceProps {
   busy: boolean;
   fieldErrors: Record<string, string>;
   onStartFace: (toolId?: string) => void;
-  onSubmitForm: (values: Record<string, string | number | boolean>) => void;
+  onSubmitForm: (values: Record<string, unknown>) => void;
   onSubmitConsent: () => void;
-  onUploadDocument: (base64: string, mimeType: string, documentType?: string, captureMethod?: 'camera' | 'upload', captureSource?: CaptureSourceEvidence | null) => void;
+  /** The run's client: the document surface sends through it. */
+  uploadClient: Pick<ReturnType<typeof createFlowsClient>, 'uploadDocument'>;
+  /** A document was stored: advance the step with its id. */
+  onDocumentStored: (documentId: string) => void;
+  /** The run moved on under an upload (409): read it again. */
+  onRunStateChanged: () => void;
   /** Surface name for the document camera's capture-source evidence. */
   documentCaptureSurface: string;
   onCancel: () => void;
@@ -376,14 +443,17 @@ function Surface(props: SurfaceProps) {
   if (action.kind === 'capture' && action.capture === 'document') {
     return <DocumentSurface
       documentCategory={action.documentCategory}
-      documentTypes={action.documentTypes ?? []}
+      documentTypes={action.documentTypes?.length ? action.documentTypes : action.documentType ? [action.documentType] : []}
       camera={action.camera}
       captureMethods={action.captureMethods}
       captureHints={action.captureHints}
+      retake={usableRetake(action.retake)}
       color={props.primary}
       busy={props.busy}
       captureSurface={props.documentCaptureSurface}
-      onUpload={props.onUploadDocument}
+      client={props.uploadClient}
+      onStored={props.onDocumentStored}
+      onRunStateChanged={props.onRunStateChanged}
     />;
   }
   if (action.kind === 'info') {
@@ -392,8 +462,10 @@ function Surface(props: SurfaceProps) {
   if (action.kind === 'redirect_to_consent') {
     return <ConsentSurface consentUrl={action.consentUrl} color={props.primary} busy={props.busy} onConfirm={props.onSubmitConsent} />;
   }
-  // A kind this SDK version does not know: report it once (per the spec) and
-  // show a retry screen rather than nothing.
+  // A kind this SDK version does not know, or an optional kind (location,
+  // address, check-in, door, visit, observation) whose entry point is not
+  // registered: report it once (per the spec) and show a retry screen rather
+  // than nothing.
   return <UnsupportedSurface kind={(action as { kind?: string }).kind} color={props.primary} onReport={props.onUnsupported} onRetry={props.onRetry} />;
 }
 
@@ -409,7 +481,7 @@ export function UnsupportedSurface({ kind, color, onReport, onRetry }: { kind?: 
   useEffect(() => { reportRef.current(); }, [kind]);
   const c = unsupportedStepCopy(copy);
   return (
-    <Centered title={c.title} subtitle={c.body}>
+    <Centered illustration={<FlowArt name="try_again" color={color} />} title={c.title} subtitle={c.body}>
       <PrimaryButton color={color} onClick={onRetry}>{c.retry}</PrimaryButton>
     </Centered>
   );
@@ -425,50 +497,13 @@ function FacePrimer({ color, busy, onStart }: { color: string; busy: boolean; on
       title={txt(copy?.face?.title, FACE_PRIMER_COPY.title)}
       body={txt(copy?.face?.body, FACE_PRIMER_COPY.body)}
       start={txt(copy?.face?.start, FACE_PRIMER_COPY.start)}
+      illustration={<FlowArt name="face_intro" color={color} />}
       onStart={onStart}
     />
   );
 }
 
-// Normalise a heterogeneous fields array: a plain string becomes a minimal
-// FormField (text input with humanised label); a FormField object passes
-// through. Mirrors the server-side normaliseFormFields in the watchtower
-// repo so client and server agree on the rendered shape.
-function normaliseField(entry: string | FormField): FormField {
-  if (typeof entry !== 'string') return entry;
-  return { key: entry, type: 'text', label: humanise(entry), required: true };
-}
 
-/**
- * Client-side echo of the server's form-validation rules (RE2 pattern, length,
- * numeric/date range). The server is still authoritative — these checks just
- * give the subject inline feedback before a round-trip.
- */
-function validateFieldValue(field: FormField, raw: string | boolean): string | null {
-  const required = field.required !== false;
-  const isBlank = typeof raw === 'boolean' ? false : raw === undefined || raw === null || String(raw).trim() === '';
-  if (isBlank) return required ? `${field.label ?? field.key} is required` : null;
-  const v = field.validators ?? {};
-  const fail = (msg: string) => v.error_message ?? msg;
-  if (typeof raw === 'string') {
-    if (v.pattern) {
-      try { if (!new RegExp(v.pattern).test(raw)) return fail(`${field.label ?? field.key} is not in the expected format`); } catch { /* trust server */ }
-    }
-    if (v.min_length !== undefined && raw.length < v.min_length) return fail(`Must be at least ${v.min_length} characters`);
-    if (v.max_length !== undefined && raw.length > v.max_length) return fail(`Must be at most ${v.max_length} characters`);
-  }
-  if (field.type === 'number') {
-    const n = Number(raw);
-    if (Number.isNaN(n)) return fail(`${field.label ?? field.key} must be a number`);
-    if (typeof v.min === 'number' && n < v.min) return fail(`Must be at least ${v.min}`);
-    if (typeof v.max === 'number' && n > v.max) return fail(`Must be at most ${v.max}`);
-  }
-  if (field.type === 'date' && typeof raw === 'string') {
-    if (typeof v.min === 'string' && raw < v.min) return fail(`Must be on or after ${v.min}`);
-    if (typeof v.max === 'string' && raw > v.max) return fail(`Must be on or before ${v.max}`);
-  }
-  return null;
-}
 
 function FormSurface({ fields, color, busy, serverErrors, onSubmit }: {
   fields: (string | FormField)[]; color: string; busy: boolean;
@@ -518,6 +553,7 @@ function FormSurface({ fields, color, busy, serverErrors, onSubmit }: {
       onSubmit={(e) => { e.preventDefault(); submit(); }}
     >
       <div style={{ marginBottom: 2 }}>
+        <FlowArt name="details" color={color} style={{ marginBottom: 14 }} />
         <h1 style={{ fontSize: 24, fontWeight: 700, margin: 0, color: t.fg, fontFamily: t.fontDisplay, letterSpacing: '-0.01em' }}>{txt(copy?.form?.title, 'A few details')}</h1>
         <p style={{ color: t.muted, margin: '6px 0 0', fontFamily: t.fontBody, fontSize: 15 }}>Please enter the information below to continue.</p>
       </div>
@@ -537,83 +573,6 @@ function FormSurface({ fields, color, busy, serverErrors, onSubmit }: {
   );
 }
 
-function FieldRow({ field, value, error, color, busy, onChange }: {
-  field: FormField; value: string | boolean; error: string | undefined;
-  color: string; busy: boolean; onChange: (v: string | boolean) => void;
-}) {
-  const t = useTheme();
-  const label = field.label ?? humanise(field.key);
-  const required = field.required !== false;
-  const [focused, setFocused] = useState(false);
-  const borderColor = error ? t.destructive : focused ? color : t.border;
-  const inputStyle: React.CSSProperties = {
-    padding: '12px 14px', border: `1px solid ${borderColor}`, borderRadius: 12, fontSize: 16, width: '100%', boxSizing: 'border-box',
-    background: t.card, color: t.fg, fontFamily: t.fontBody, outline: 'none',
-    boxShadow: focused && !error ? `0 0 0 3px ${color}33` : 'none', transition: 'border-color 0.15s, box-shadow 0.15s',
-  };
-  const focusProps = {
-    onFocus: () => setFocused(true),
-    onBlur: () => setFocused(false),
-  };
-  const wrap = (input: React.ReactNode) => (
-    <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 14, fontFamily: t.fontBody }}>
-      <span style={{ fontWeight: 600, color: t.fg }}>{label}{required && <span style={{ color: t.destructive }}> *</span>}</span>
-      {input}
-      {field.hint && !error && <span style={{ color: t.muted, fontSize: 12 }}>{field.hint}</span>}
-      {error && <span style={{ color: t.destructive, fontSize: 12 }}>{error}</span>}
-    </label>
-  );
-
-  if (field.type === 'country') {
-    return wrap(
-      <select disabled={busy} style={inputStyle} value={(value as string) ?? ''} {...focusProps} onChange={(e) => onChange(e.target.value)}>
-        <option value="">{field.placeholder ?? 'Select a country…'}</option>
-        {(field.allowed_countries ?? []).map((iso) => <option key={iso} value={iso}>{iso}</option>)}
-      </select>,
-    );
-  }
-  if (field.type === 'select') {
-    return wrap(
-      <select disabled={busy} style={inputStyle} value={(value as string) ?? ''} {...focusProps} onChange={(e) => onChange(e.target.value)}>
-        <option value="">{field.placeholder ?? 'Select…'}</option>
-        {(field.options ?? []).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-      </select>,
-    );
-  }
-  if (field.type === 'checkbox') {
-    return (
-      <label style={{ display: 'flex', alignItems: 'flex-start', gap: 10, fontSize: 14, fontFamily: t.fontBody, background: t.card, border: `1px solid ${t.border}`, borderRadius: 12, padding: '12px 14px' }}>
-        <input type="checkbox" disabled={busy} checked={value === true} style={{ accentColor: color, marginTop: 3, width: 16, height: 16 }}
-          onChange={(e) => onChange(e.target.checked)} />
-        <span style={{ flex: 1, color: t.fg }}>
-          {label}{required && <span style={{ color: t.destructive }}> *</span>}
-          {field.hint && !error && <span style={{ display: 'block', color: t.muted, fontSize: 12, marginTop: 2 }}>{field.hint}</span>}
-          {error && <span style={{ display: 'block', color: t.destructive, fontSize: 12, marginTop: 2 }}>{error}</span>}
-        </span>
-      </label>
-    );
-  }
-
-  const inputType: React.HTMLInputTypeAttribute = field.type === 'date' ? 'date'
-    : field.type === 'email' ? 'email'
-    : field.type === 'tel' ? 'tel'
-    : field.type === 'number' ? 'number'
-    : 'text';
-  const inputMode: React.HTMLAttributes<HTMLInputElement>['inputMode'] = field.type === 'tel' ? 'tel' : field.type === 'number' ? 'numeric' : undefined;
-  return wrap(
-    <input
-      style={inputStyle}
-      type={inputType}
-      inputMode={inputMode}
-      maxLength={field.validators?.max_length}
-      placeholder={field.placeholder}
-      value={(value as string) ?? ''}
-      {...focusProps}
-      onChange={(e) => onChange(e.target.value)}
-      disabled={busy}
-    />,
-  );
-}
 
 /**
  * ID-number capture surface: an ID-type picker (one chip per allowed type, with
@@ -641,6 +600,7 @@ function IdNumberSurface({ idTypes, color, busy, onSubmit }: {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12, width: '100%', maxWidth: 380 }}>
       <div style={{ marginBottom: 2 }}>
+        <FlowArt name="id_number" color={color} style={{ marginBottom: 14 }} />
         <h1 style={{ fontSize: 24, fontWeight: 700, margin: 0, color: t.fg, fontFamily: t.fontDisplay, letterSpacing: '-0.01em' }}>{txt(copy?.idNumber?.title, 'Select an option')}</h1>
         <p style={{ color: t.muted, margin: '6px 0 0', fontFamily: t.fontBody, fontSize: 15 }}>{txt(copy?.idNumber?.body, 'Choose the type of ID to validate.')}</p>
       </div>
@@ -723,7 +683,7 @@ function InfoSurface({ action, color, busy, onAdvance, onCancel }: {
     onAdvance();
   };
   return (
-    <Centered title={action.title} subtitle={action.body}>
+    <Centered illustration={action.image_url ? undefined : <FlowArt name="welcome" color={color} />} title={action.title} subtitle={action.body}>
       {action.image_url && (
         <img src={action.image_url} alt="" style={{ width: '100%', maxHeight: 192, objectFit: 'contain', borderRadius: 12, marginBottom: 8 }} />
       )}
@@ -773,10 +733,17 @@ interface TorchCapabilities { torch?: boolean }
  * auto-captures a good frame. Falls back to file upload if the camera is
  * unavailable or the subject prefers it. Shows a retake/confirm step.
  */
-function DocumentSurface({ documentCategory, documentTypes, camera, captureMethods, captureHints, color, busy, captureSurface, onUpload }: {
-  documentCategory: string; documentTypes: string[]; camera?: CameraFacing; captureMethods?: ('camera' | 'upload')[]; captureHints?: CaptureHints;
+/** A retake with words to show, or undefined (a malformed one is ignored, never a blank screen). */
+export function usableRetake(r: DocumentRetake | undefined): DocumentRetake | undefined {
+  return r && typeof r.title === 'string' && r.title.trim() && typeof r.message === 'string' && r.message.trim() ? r : undefined;
+}
+
+function DocumentSurface({ documentCategory, documentTypes, camera, captureMethods, captureHints, retake, color, busy, captureSurface, client, onStored, onRunStateChanged }: {
+  documentCategory: string; documentTypes: string[]; camera?: CameraFacing; captureMethods?: ('camera' | 'upload')[]; captureHints?: CaptureHints; retake?: DocumentRetake;
   color: string; busy: boolean; captureSurface: string;
-  onUpload: (base64: string, mimeType: string, documentType?: string, captureMethod?: 'camera' | 'upload', captureSource?: CaptureSourceEvidence | null) => void;
+  client: Pick<ReturnType<typeof createFlowsClient>, 'uploadDocument'>;
+  onStored: (documentId: string) => void;
+  onRunStateChanged: () => void;
 }) {
   const t = useTheme();
   const copy = useCopy();
@@ -786,13 +753,23 @@ function DocumentSurface({ documentCategory, documentTypes, camera, captureMetho
   const fileRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  // The captured frame at full resolution, kept until it is prepared for upload.
+  const frameRef = useRef<HTMLCanvasElement | null>(null);
   // Client-reported capture-source evidence for the document camera (G03).
   const captureSourceRef = useRef<CaptureSourceEvidence | null>(null);
-  const [mode, setMode] = useState<'camera' | 'upload' | 'review'>(allowCamera ? 'camera' : 'upload');
+  // Asked again: the retake screen first (what happened, why, what to do), the camera after.
+  const [mode, setMode] = useState<'retake' | 'camera' | 'upload' | 'review' | 'sending'>(retake ? 'retake' : allowCamera ? 'camera' : 'upload');
   const [preview, setPreview] = useState<string | null>(null);
   const [guidance, setGuidance] = useState<string | null>(null);
   const [torchAvailable, setTorchAvailable] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
+  // The upload in flight: what it is (for the card) and where it came from (Cancel returns there).
+  const [upload, setUpload] = useState<{ handle: UploadHandle<UploadDocumentResponse>; name: string; previewUrl: string | null; pdf: boolean; size?: number; from: 'review' | 'upload' } | null>(null);
+  const snap = useUploadSnapshot(upload?.handle);
+  const onStoredRef = useRef(onStored);
+  onStoredRef.current = onStored;
+  const onRunStateRef = useRef(onRunStateChanged);
+  onRunStateRef.current = onRunStateChanged;
 
   const label = documentTypes[0] ?? humanise(documentCategory);
   const facing: 'user' | 'environment' = camera === 'front' ? 'user' : 'environment';
@@ -807,6 +784,36 @@ function DocumentSurface({ documentCategory, documentTypes, camera, captureMetho
     streamRef.current = null;
   }, []);
 
+  // Leaving the step: stop any upload still going and drop the object URLs.
+  const uploadRef = useRef(upload);
+  uploadRef.current = upload;
+  useEffect(() => () => {
+    const u = uploadRef.current;
+    if (u) {
+      if (u.handle.snapshot().state.phase !== 'done') u.handle.cancel();
+      if (u.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(u.previewUrl);
+    }
+  }, []);
+
+  // Done: the step advances. The run moved on under it: read it again.
+  useEffect(() => {
+    if (!snap || !upload) return;
+    if (snap.state.phase === 'done' && snap.value?.document_id) onStoredRef.current(snap.value.document_id);
+    if (snap.state.phase === 'failed' && snap.state.reason === 'run_state') onRunStateRef.current();
+  }, [snap?.state.phase]);
+
+  const startUpload = useCallback((source: DocumentSource, card: { name: string; previewUrl: string | null; pdf: boolean; size?: number; from: 'review' | 'upload' }) => {
+    const handle = sharedUploadQueue().add(documentUploadSpec({
+      client, source, documentCategory, copy,
+      captureSource: source.from === 'camera' ? captureSourceRef.current : undefined,
+    }));
+    setUpload((prev) => {
+      if (prev?.previewUrl?.startsWith('blob:') && prev.previewUrl !== card.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+      return { handle, ...card };
+    });
+    setMode('sending');
+  }, [client, documentCategory, copy]);
+
   const doCapture = useCallback(() => {
     const v = videoRef.current;
     if (!v || !v.videoWidth) return;
@@ -815,26 +822,24 @@ function DocumentSurface({ documentCategory, documentTypes, camera, captureMetho
     const ctx = c.getContext('2d');
     if (!ctx) return;
     ctx.drawImage(v, 0, 0);
-    setPreview(c.toDataURL('image/jpeg', 0.92));
+    frameRef.current = c;
+    // The review shows a light copy; the upload is prepared from the frame.
+    setPreview(c.toDataURL('image/jpeg', 0.7));
     stopStream();
     setMode('review');
   }, [stopStream]);
 
   const onFile = useCallback((file: File) => {
-    // A PDF can't be displayed on the dashboard or used for face matching, so
-    // render its first page to a JPEG and upload that. Images upload as-is.
-    if (isPdf(file)) {
-      setGuidance('Preparing your document…');
-      void file.arrayBuffer()
-        .then(pdfFirstPageToJpegBase64)
-        .then((b64) => { setGuidance(null); onUpload(b64, 'image/jpeg', documentCategory, 'upload'); })
-        .catch(() => setGuidance('We could not read that PDF. Please upload a clear photo of your document instead.'));
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => onUpload(String(reader.result).split(',')[1] ?? '', file.type || 'image/jpeg', documentCategory, 'upload');
-    reader.readAsDataURL(file);
-  }, [onUpload, documentCategory]);
+    // Uploads start the moment a file is picked. A PDF of an identity
+    // document goes as its first page (a JPEG), a proof of address as the
+    // original PDF (pdf.ts); an image through the shared image prep.
+    const pdf = isPdf(file);
+    startUpload({ from: 'file', file, name: file.name }, {
+      name: file.name || txt(copy?.upload?.itemDocument, 'document'),
+      previewUrl: pdf || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function' ? null : URL.createObjectURL(file),
+      pdf, size: file.size, from: 'upload',
+    });
+  }, [startUpload, copy]);
 
   useEffect(() => {
     if (mode !== 'camera') return;
@@ -899,23 +904,82 @@ function DocumentSurface({ documentCategory, documentTypes, camera, captureMetho
       onChange={(e) => { const f = e.target.files?.[0]; if (f) onFile(f); e.target.value = ''; }} />
   );
 
+  // Take or choose it again: the camera when allowed, else the file picker.
+  const retakeNow = () => {
+    upload?.handle.cancel();
+    setPreview(null);
+    frameRef.current = null;
+    if (allowCamera) setMode('camera');
+    else { setMode('upload'); fileRef.current?.click(); }
+  };
+
+  if (mode === 'sending' && upload) {
+    const phase = snap?.state.phase;
+    const refused = phase === 'needsRetake';
+    // In-flow retake: what was wrong, in the server's words, and one tap to try again.
+    const title = refused
+      ? txt(copy?.document?.retakeTitle, "We couldn't use that document")
+      : phase === 'done' ? txt(copy?.upload?.documentAdded, 'Document received')
+      : txt(copy?.loading?.submittingDocument, 'Sending your document');
+    return (
+      <Centered title={title}>
+        {hiddenInput}
+        <UploadInlineCard
+          snapshot={snap}
+          name={upload.name}
+          previewUrl={upload.previewUrl}
+          pdf={upload.pdf}
+          sizeBytes={upload.size}
+          color={color}
+          longCheck={documentCategory === 'proof_of_address' && upload.pdf}
+          onCancel={() => { upload.handle.cancel(); setMode(upload.from === 'review' && preview ? 'review' : allowCamera && upload.from === 'review' ? 'camera' : 'upload'); }}
+          onRetry={() => upload.handle.retry()}
+          onKeepWaiting={() => upload.handle.keepWaiting()}
+          onRetake={retakeNow}
+          retakeLabel={allowCamera ? txt(copy?.buttons?.retake, 'Take the photo again') : txt(copy?.buttons?.upload, 'Choose a file')}
+        />
+        {(refused || phase === 'failed') && allowCamera && allowUpload && (
+          <SecondaryButton onClick={() => { upload.handle.cancel(); setMode('upload'); fileRef.current?.click(); }}>{txt(copy?.buttons?.uploadInstead, 'Upload a file instead')}</SecondaryButton>
+        )}
+      </Centered>
+    );
+  }
+
+  if (mode === 'retake' && retake) {
+    return (
+      <Centered illustration={<FlowArt name="try_again" color={color} />} title={retake.title} subtitle={retake.message}>
+        {hiddenInput}
+        <PrimaryButton color={color} disabled={busy} onClick={() => (allowCamera ? setMode('camera') : (setMode('upload'), fileRef.current?.click()))}>
+          {allowCamera ? txt(copy?.buttons?.retake, 'Take the photo again') : 'Upload another file'}
+        </PrimaryButton>
+        {allowCamera && allowUpload && (
+          <SecondaryButton disabled={busy} onClick={() => { setMode('upload'); fileRef.current?.click(); }}>{txt(copy?.buttons?.uploadInstead, 'Upload a file instead')}</SecondaryButton>
+        )}
+      </Centered>
+    );
+  }
+
   if (mode === 'review' && preview) {
     return (
       <Centered title={txt(copy?.document?.confirmTitle, 'Does this look clear?')} subtitle={txt(copy?.document?.confirmBody, 'All four corners visible, no glare, text readable.')}>
         <img src={preview} alt="Captured document" style={{ maxWidth: '100%', maxHeight: '50vh', borderRadius: 12, marginBottom: 16, border: `1px solid ${t.border}` }} />
-        <PrimaryButton color={color} disabled={busy} onClick={() => { const b = preview.split(',')[1] ?? ''; onUpload(b, 'image/jpeg', documentCategory, 'camera', captureSourceRef.current); }}>
-          {busy ? 'Uploading…' : txt(copy?.buttons?.useThisPhoto, 'Use this photo')}
+        <PrimaryButton color={color} disabled={busy} onClick={() => {
+          const frame = frameRef.current;
+          if (!frame) return;
+          startUpload({ from: 'camera', frame }, { name: label, previewUrl: preview, pdf: false, from: 'review' });
+        }}>
+          {txt(copy?.buttons?.useThisPhoto, 'Use this photo')}
         </PrimaryButton>
-        <SecondaryButton disabled={busy} onClick={() => { setPreview(null); setMode(allowCamera ? 'camera' : 'upload'); }}>{txt(copy?.buttons?.retake, 'Retake')}</SecondaryButton>
+        <SecondaryButton disabled={busy} onClick={() => { setPreview(null); frameRef.current = null; setMode(allowCamera ? 'camera' : 'upload'); }}>{txt(copy?.buttons?.retake, 'Retake')}</SecondaryButton>
       </Centered>
     );
   }
 
   if (mode === 'upload') {
     return (
-      <Centered title={txt(copy?.document?.uploadTitle, `Upload your ${label.toLowerCase()}`)} subtitle={txt(copy?.document?.uploadBody, 'A clear photo of the document, with all four corners visible.')}>
+      <Centered illustration={<FlowArt name="upload" color={color} />} title={txt(copy?.document?.uploadTitle, `Upload your ${label.toLowerCase()}`)} subtitle={txt(copy?.document?.uploadBody, 'A clear photo of the document, with all four corners visible.')}>
         {hiddenInput}
-        <PrimaryButton color={color} disabled={busy} onClick={() => fileRef.current?.click()}>{busy ? 'Uploading…' : txt(copy?.buttons?.upload, 'Choose a file')}</PrimaryButton>
+        <PrimaryButton color={color} disabled={busy} onClick={() => fileRef.current?.click()}>{txt(copy?.buttons?.upload, 'Choose a file')}</PrimaryButton>
       </Centered>
     );
   }
@@ -968,14 +1032,6 @@ function Frame({ brand, onCancel, children }: { brand: FlowRunView['branding']; 
   );
 }
 
-/** FlowTheme -> the shared primer's tokens. */
-function primerTokens(t: FlowTheme, primary: string): PrimerTokens {
-  return {
-    bg: t.bg, fg: t.fg, muted: t.muted, border: t.border, primary, primaryFg: t.primaryFg,
-    fontDisplay: t.fontDisplay, fontBody: t.fontBody, buttonRadius: t.buttonRadius, buttonStyle: t.buttonStyle,
-    backgroundImage: t.backgroundImage,
-  };
-}
 
 function LoadingScreen({ primary, brand, title, subtitle }: { primary: string; brand?: FlowRunView['branding']; title?: string; subtitle?: string }) {
   const t = useTheme();
@@ -983,27 +1039,41 @@ function LoadingScreen({ primary, brand, title, subtitle }: { primary: string; b
     <div style={{ position: 'fixed', inset: 0, background: t.bg, color: t.fg, display: 'flex', flexDirection: 'column', zIndex: 2147483600, fontFamily: t.fontBody }}>
       {brand && <Header brand={brand} />}
       <main style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 16, padding: 24, textAlign: 'center' }}>
-        <Spinner color={primary} />
+        <FlowArt name="getting_ready" color={primary} />
         {title && <p style={{ margin: 0, fontSize: 18, fontWeight: 600, color: t.fg, fontFamily: t.fontDisplay }}>{title}</p>}
         {subtitle && <p style={{ margin: 0, fontSize: 14, color: t.muted, fontFamily: t.fontBody, maxWidth: 280 }}>{subtitle}</p>}
+        {/* The spinner still moves under the words, so the wait never looks stuck. */}
+        <Spinner color={primary} />
       </main>
       {brand && <Footer brand={brand} />}
     </div>
   );
 }
 
+/** The art on each end screen. Cancelled: the person can try again when ready. */
+const TERMINAL_ART: Record<ReturnType<typeof endScreenKind>, UseSenseIllustrationName> = {
+  success: 'verified', review: 'in_review', notVerified: 'not_verified', cancelled: 'try_again',
+};
+
 /** The end screen for a settled run (terminal, or held for review). */
-export function TerminalScreen({ view, brand, primary, onDone }: { view: FlowRunView; brand: FlowRunView['branding']; primary: string; onDone?: () => void }) {
+export function TerminalScreen({ view, brand, primary, onDone, extraAction }: {
+  view: FlowRunView; brand: FlowRunView['branding']; primary: string; onDone?: () => void;
+  /** A registered extension's extra action (the address entry's "This is wrong"). */
+  extraAction?: FlowEndAction;
+}) {
   const t = useTheme();
   const copy = useCopy();
   const kind = endScreenKind(view);
   const approved = kind === 'success';
   const { title, body: subtitle } = endScreenCopy(kind, copy);
+  // A customer's own result illustration (appearance.icons) wins over ours.
+  const art = TERMINAL_ART[kind];
+  const override = kind === 'success' ? t.icons?.success : kind === 'review' ? t.icons?.review : kind === 'notVerified' ? t.icons?.notVerified : undefined;
   return (
     <div style={{ position: 'fixed', inset: 0, background: t.bg, color: t.fg, display: 'flex', flexDirection: 'column', zIndex: 2147483600, fontFamily: t.fontBody }}>
       <Header brand={brand} />
       <main style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
-        <Centered title={title} subtitle={subtitle}>
+        <Centered illustration={<FlowResultArt name={art} override={override} color={primary} />} title={title} subtitle={subtitle}>
           {approved && brand?.redirect_url ? (
             <a href={brand.redirect_url} onClick={onDone} style={{ textDecoration: 'none', width: '100%' }}>
               <PrimaryButton color={primary}>{txt(copy?.buttons?.continue, 'Continue')}</PrimaryButton>
@@ -1011,6 +1081,7 @@ export function TerminalScreen({ view, brand, primary, onDone }: { view: FlowRun
           ) : onDone ? (
             <PrimaryButton color={primary} onClick={onDone}>{txt(copy?.buttons?.done, 'Done')}</PrimaryButton>
           ) : null}
+          {extraAction && <SecondaryButton onClick={extraAction.onSelect}>{extraAction.label}</SecondaryButton>}
         </Centered>
       </main>
       <Footer brand={brand} />
@@ -1041,56 +1112,3 @@ function Footer({ brand }: { brand: FlowRunView['branding'] }) {
   return <div style={{ padding: 12, textAlign: 'center', fontSize: 11, color: t.muted, fontFamily: t.fontBody }}>Secured by {co}</div>;
 }
 
-function Centered({ title, subtitle, children }: { title: string; subtitle?: string; children?: React.ReactNode }) {
-  const t = useTheme();
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, maxWidth: 380, textAlign: 'center' }}>
-      <h1 style={{ fontSize: 24, fontWeight: 700, margin: 0, color: t.fg, fontFamily: t.fontDisplay, letterSpacing: '-0.01em' }}>{title}</h1>
-      {subtitle && <p style={{ color: t.muted, margin: 0, fontFamily: t.fontBody, fontSize: 15 }}>{subtitle}</p>}
-      {children && <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: '100%' }}>{children}</div>}
-    </div>
-  );
-}
-
-function PrimaryButton({ color, disabled, onClick, children }: { color: string; disabled?: boolean; onClick?: () => void; children: React.ReactNode }) {
-  const t = useTheme();
-  return (
-    <button onClick={onClick} disabled={disabled} type={onClick ? 'button' : 'submit'} style={{
-      background: t.buttonStyle === 'outline' ? 'transparent' : color,
-      color: t.buttonStyle === 'outline' ? color : t.primaryFg,
-      border: t.buttonStyle === 'outline' ? `1.5px solid ${color}` : 'none',
-      borderRadius: t.buttonRadius, padding: '14px 16px',
-      fontSize: 16, fontWeight: 600, fontFamily: t.fontBody, cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.5 : 1, width: '100%',
-    }}>{children}</button>
-  );
-}
-
-function SecondaryButton({ onClick, disabled, children }: { onClick?: () => void; disabled?: boolean; children: React.ReactNode }) {
-  const t = useTheme();
-  return (
-    <button onClick={onClick} disabled={disabled} type="button" style={{
-      background: t.card, color: t.fg, border: `1px solid ${t.border}`, borderRadius: t.buttonRadius, padding: '14px 16px',
-      fontSize: 16, fontWeight: 600, fontFamily: t.fontBody, cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.5 : 1, width: '100%',
-    }}>{children}</button>
-  );
-}
-
-function Spinner({ color }: { color: string }) {
-  const t = useTheme();
-  // A custom loader asset (GIF / animated SVG) overrides the built-in spinner.
-  if (t.loader?.imageUrl) {
-    return <img src={t.loader.imageUrl} alt="Loading" style={{ width: 48, height: 48, objectFit: 'contain' }} />;
-  }
-  return (
-    <div style={{
-      width: 32, height: 32, border: `3px solid ${color}20`, borderTopColor: color,
-      borderRadius: '50%', animation: 'usesense-flow-spin 0.9s linear infinite',
-    }}>
-      <style>{`@keyframes usesense-flow-spin { to { transform: rotate(360deg); } }`}</style>
-    </div>
-  );
-}
-
-function humanise(s: string): string {
-  return s.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/\b\w/g, (c) => c.toUpperCase());
-}

@@ -456,6 +456,11 @@ export function getGuidedCaptureStyles(): string {
       padding-top: 24px;
     }
 
+    /* Art in place of the icon tile: it fills the space the top padding kept. */
+    .usesense-xc-page--art:not(.usesense-xc-page--header) {
+      padding-top: 48px;
+    }
+
     .usesense-xc-header {
       display: flex;
       align-items: center;
@@ -666,6 +671,9 @@ export function getGuidedCaptureStyles(): string {
       }
       .usesense-xc-page--header {
         padding-top: 24px;
+      }
+      .usesense-xc-page--art:not(.usesense-xc-page--header) {
+        padding-top: 48px;
       }
       .usesense-upload-sheet,
       .usesense-xc-sheet {
